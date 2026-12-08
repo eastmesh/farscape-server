@@ -4,15 +4,14 @@
 use crate::app::{ChatKey, Message, Status};
 use crate::util::{hex, unhex};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use crate::files::{self, write_private, Appender};
 use std::path::{Path, PathBuf};
 
 fn channel_cache_path(dir: &Path, pubkey: &[u8; 32]) -> PathBuf {
     dir.join(format!("channels-{}.json", hex(pubkey)))
 }
 fn load_channels_at(dir: &Path, pubkey: &[u8; 32]) -> Vec<crate::app::Channel> {
-    let data = std::fs::read(channel_cache_path(dir, pubkey)).ok().filter(|b| b.len() <= 262_144);
+    let data = files::read_limited(&channel_cache_path(dir, pubkey), 262_144);
     let Some(values) = data.and_then(|b| serde_json::from_slice::<Vec<serde_json::Value>>(&b).ok()) else { return Vec::new() };
     values.into_iter().filter_map(|v| Some(crate::app::Channel {
         idx: u8::try_from(v.get("idx")?.as_u64()?).ok()?,
@@ -24,17 +23,6 @@ fn save_channels_at(dir: &Path, pubkey: &[u8; 32], channels: &[crate::app::Chann
     let records: Vec<_> = channels.iter().map(|c| serde_json::json!({"idx":c.idx,"name":c.name,"secret":hex(&c.secret)})).collect();
     write_private(&channel_cache_path(dir, pubkey), &serde_json::to_vec(&records)?)
 }
-/// Writes a file readable only by this user, replacing any old copy in one step.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temp = path.with_extension("tmp");
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-    let mut file = options.open(&temp)?;
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; file.set_permissions(std::fs::Permissions::from_mode(0o600))?; }
-    file.write_all(bytes)?; file.sync_all()?; drop(file);
-    std::fs::rename(temp, path)
-}
 
 // The radio's contact list, kept per radio so its companions and rooms are listed straight after a reconnect or a
 // restart, before (or without) the radio sending the list again.
@@ -42,7 +30,7 @@ fn contact_cache_path(dir: &Path, pubkey: &[u8; 32]) -> PathBuf {
     dir.join(format!("contacts-{}.json", hex(pubkey)))
 }
 fn load_contacts_at(dir: &Path, pubkey: &[u8; 32]) -> Vec<crate::proto::Contact> {
-    let data = std::fs::read(contact_cache_path(dir, pubkey)).ok().filter(|b| b.len() <= 4_194_304);
+    let data = files::read_limited(&contact_cache_path(dir, pubkey), 4_194_304);
     let Some(values) = data.and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()) else { return Vec::new() };
     values.iter().filter_map(|v| crate::proto::contact_from_record(&unhex(v)?)).collect()
 }
@@ -57,7 +45,7 @@ pub fn save_contacts(pubkey: &[u8; 32], contacts: &[crate::proto::Contact]) -> s
 // restarts: the page stores track order, groups, hidden and added tracks by these numbers.
 fn conversation_ids_path(dir: &Path) -> PathBuf { dir.join("web-conversation-ids.json") }
 fn load_conversation_ids_at(dir: &Path) -> HashMap<ChatKey, usize> {
-    let data = std::fs::read(conversation_ids_path(dir)).ok().filter(|b| b.len() <= 4_194_304);
+    let data = files::read_limited(&conversation_ids_path(dir), 4_194_304);
     let Some(saved) = data.and_then(|b| serde_json::from_slice::<HashMap<String, usize>>(&b).ok()) else { return HashMap::new() };
     let ids: HashMap<ChatKey, usize> = saved.iter().filter_map(|(k, &id)| Some((parse_key(k)?, id))).collect();
     // New numbers are handed out as the count so far, so the saved ones must be exactly 0..count; anything else is
@@ -73,7 +61,7 @@ fn save_conversation_ids_at(dir: &Path, ids: &HashMap<ChatKey, usize>) -> std::i
 pub fn load_conversation_ids() -> HashMap<ChatKey, usize> { load_conversation_ids_at(&crate::util::data_dir()) }
 pub fn save_conversation_ids(ids: &HashMap<ChatKey, usize>) -> std::io::Result<()> {
     let dir = crate::util::data_dir();
-    std::fs::create_dir_all(&dir)?;
+    files::create_dir_all(&dir)?;
     save_conversation_ids_at(&dir, ids)
 }
 pub fn load_channels(pubkey: &[u8; 32]) -> Vec<crate::app::Channel> { load_channels_at(&crate::util::data_dir(), pubkey) }
@@ -138,15 +126,8 @@ fn parse_status(s: &str) -> Status {
     }
 }
 
-/// Whether the file is non-empty and its last byte is not a newline.
-fn ends_mid_line(path: &Path) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut last = [0u8; 1];
-    File::open(path).and_then(|mut f| { f.seek(SeekFrom::End(-1))?; f.read_exact(&mut last) }).is_ok_and(|_| last[0] != b'\n')
-}
-
 pub struct Store {
-    file: Option<File>,
+    file: Option<Appender>,
     path: PathBuf,
     /// The names of channels and contacts removed from the radio, so their kept history is still labelled.
     pub names: HashMap<ChatKey, String>,
@@ -165,11 +146,11 @@ impl Store {
         let mut max_id = 0;
         let mut index: HashMap<u64, ChatKey> = HashMap::new();
         let mut names: HashMap<ChatKey, String> = HashMap::new();
-        if let Ok(f) = File::open(&path) {
+        if let Ok(data) = files::read(&path) {
             // Lines are read as bytes: a write cut short (power loss) can split a character, and a
             // line that is not valid UTF-8 must cost that one record, not every record after it.
-            for line in BufReader::new(f).split(b'\n').map_while(Result::ok) {
-                let line = String::from_utf8_lossy(&line);
+            for line in data.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+                let line = String::from_utf8_lossy(line);
                 let p: Vec<&str> = line.split('\t').collect();
                 match p.first().copied() {
                     Some("M") if p.len() >= 10 => {
@@ -237,17 +218,17 @@ impl Store {
                 }
             }
         }
-        let mut file = OpenOptions::new().create(true).append(true).open(&path).ok();
+        let mut file = Appender::open(&path).ok();
         // A last line cut short has no newline: start a fresh line so the next record is not glued to it.
         if let Some(f) = &mut file {
-            if ends_mid_line(&path) { let _ = f.write_all(b"\n"); }
+            if files::ends_mid_line(&path) { let _ = f.append(b"\n"); }
         }
         (Store { file, path, names }, hist, max_id + 1)
     }
 
     fn write(&mut self, line: String) {
         if let Some(f) = &mut self.file {
-            let _ = f.write_all(line.as_bytes());
+            let _ = f.append(line.as_bytes());
         }
     }
 
@@ -300,7 +281,7 @@ impl Store {
     }
 
     fn rewrite_without(&mut self, gone: &str) -> std::io::Result<()> {
-        let data = std::fs::read(&self.path)?;
+        let data = files::read(&self.path)?;
         let mut ids = std::collections::HashSet::new();
         let mut kept = Vec::with_capacity(data.len());
         for line in data.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
@@ -314,17 +295,11 @@ impl Store {
             };
             if !drop { kept.extend_from_slice(line); kept.push(b'\n'); }
         }
-        let temp = self.path.with_extension("tmp");
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
-        let mut file = options.open(&temp)?;
-        file.write_all(&kept)?; file.sync_all()?; drop(file);
-        // Close the old handle before the rename, which Windows requires.
+        // Close the old handle before the file is replaced, which Windows requires.
         self.file = None;
-        let renamed = std::fs::rename(&temp, &self.path);
-        self.file = OpenOptions::new().create(true).append(true).open(&self.path).ok();
-        renamed
+        let replaced = write_private(&self.path, &kept);
+        self.file = Appender::open(&self.path).ok();
+        replaced
     }
 }
 
@@ -339,7 +314,7 @@ impl Settings {
         crate::util::data_dir().join("settings.txt")
     }
     pub fn load() -> Settings {
-        let map = std::fs::read_to_string(Self::path())
+        let map = files::read_to_string(&Self::path())
             .unwrap_or_default()
             .lines()
             .filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), unesc(v))))

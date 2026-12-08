@@ -293,6 +293,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Keep <code>cargo test</code> and the web tests passing at every step.</li>
       </ul>
       <div class="gate"><b>Done when:</b> the installed version behaves the same, and the core builds for both targets in CI.</div>
+      <p class="note"><b>Status (December 2026): done.</b> The crate is now a library (<code>src/lib.rs</code>) with a small binary. Instead of traits, each piece that needs the operating system has two builds chosen at compile time: <code>clock.rs</code> (timers), <code>files.rs</code> (files natively; memory the page saves in the browser) and <code>util::random</code>. <code>Target::Page</code> is a link the page opened itself. <code>service.rs</code> now holds state, actions, room logins and reconnecting; <code>web.rs</code> keeps HTTP, files, scanning, updates, profiles and the e-reader pages. The old and new builds give the same answers against <code>tools/radio_sim.py</code>. <code>.github/workflows/ci.yml</code> builds and tests both targets. Phase 2 has started: <code>hosted/</code> already exposes the state, settings, contacts, action and link calls, and a test runs the whole service in WebAssembly against a simulated radio.</p>
     </div></div>
     <div class="phase" style="--c:var(--mint)"><div class="card">
       <div class="meta"><span class="num">PHASE 2</span><span class="len">1–2 weeks</span></div>

@@ -7,7 +7,8 @@ use crate::util::{self, hex, now};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ChatKey {
@@ -304,6 +305,27 @@ impl App {
             if let Expect::Dm(key, id) | Expect::ChannelMsg(key, id) = e {
                 self.set_status(key, id, Status::Failed);
             }
+        }
+    }
+
+    // ------------------------------------------------------------ a radio the page opened (hosted mode)
+
+    /// Frames waiting for the page to write to the radio.
+    pub fn take_outgoing(&self) -> Vec<Vec<u8>> {
+        self.link.as_ref().map(Link::take_outgoing).unwrap_or_default()
+    }
+
+    /// A whole frame the page read from the radio; handled on the next `tick`.
+    pub fn page_frame(&mut self, frame: Vec<u8>) {
+        if matches!(self.target, Some(Target::Page { .. })) && self.link.is_some() {
+            let _ = self.events_tx.send((self.link_gen, LinkEvent::Frame(frame)));
+        }
+    }
+
+    /// The page lost the radio (unplugged, out of range, or closed by the visitor).
+    pub fn page_closed(&mut self, error: Option<String>) {
+        if matches!(self.target, Some(Target::Page { .. })) && self.link.is_some() {
+            let _ = self.events_tx.send((self.link_gen, LinkEvent::Closed(error)));
         }
     }
 

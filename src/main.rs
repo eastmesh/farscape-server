@@ -3,22 +3,7 @@
 // `n.is_multiple_of(m)` needs Rust 1.87; `n % m != 0` keeps older toolchains building.
 #![allow(clippy::manual_is_multiple_of)]
 
-mod app;
-mod eink;
-mod kindle;
-mod link;
-mod proto;
-mod store;
-mod themes;
-mod util;
-mod web;
-
-/// User-visible application name. "MeshCore" is used only to say what the app works with.
-pub const APP_NAME: &str = "Farscape";
-/// Shown wherever the app is presented, so it is never mistaken for the official app.
-pub const DISCLAIMER: &str = "Independent open-source software, compatible with MeshCore radios. \
-Not affiliated with or endorsed by the MeshCore project.";
-pub const SOURCE_URL: &str = "https://github.com/sblandford/meshcore-rust-client";
+use meshcore_web::{link, proto, util, web};
 
 /// `--scan`: list serial ports and MeshCore BLE radios on the console (diagnostics).
 fn scan_cli() {

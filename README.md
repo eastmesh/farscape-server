@@ -125,16 +125,18 @@ The default listener is all IPv4 interfaces at port 8876. Set `MESHCORE_BIND` or
 
 Hosted mode will let Farscape be served as static files from one public address, with each visitor's own radio connected straight to their browser over USB (Web Serial) or Bluetooth (Web Bluetooth). The plan is in [docs/service-discovery.html](docs/service-discovery.html). It works only in Chromium browsers (Chrome, Edge) and needs HTTPS or localhost; Safari, Firefox and iPhone/iPad users keep using the installed service.
 
-Phase 0 is a test page that loads the radio protocol code (`src/proto.rs`, compiled to WebAssembly from `hosted/`) and reads a radio's details, channels and contacts without changing anything:
+Progress so far:
+
+- **Phase 0:** a radio test page (`web/hosted/index.html`) that reads a radio's details, channels and contacts without changing anything, and ends with a report (no names, keys or messages) for the browser and operating system support table in the plan.
+- **Phase 1:** the companion service is shared. `src/lib.rs` holds it for both builds: `src/service.rs` answers the page's state and actions, and the installed server (`src/web.rs`) serves it over HTTP. `hosted/` compiles the same library to WebAssembly, where the page passes radio data in and out and stores the files the service writes. The installed service behaves as before.
 
 ```sh
 rustup target add wasm32-unknown-unknown
 scripts/build-hosted.sh                     # Builds dist/hosted
 python3 -m http.server -d dist/hosted 8080  # Then open http://localhost:8080 in Chrome or Edge
 cargo test --manifest-path hosted/Cargo.toml --locked
+node --test tests/hosted-mode.test.js       # The service in WebAssembly against a simulated radio
 ```
-
-The page ends with a report (no names, keys or messages) to send back, so the browser and operating system support table in the plan can be filled in from real radios.
 
 ## Security
 

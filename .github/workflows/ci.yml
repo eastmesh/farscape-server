@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  installed:
+    name: Installed service (Linux)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - name: Test
+        run: cargo test --locked
+
+  hosted:
+    name: Hosted mode (WebAssembly)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-unknown-unknown
+      - name: Shared core builds for the browser
+        run: cargo build --locked --lib --target wasm32-unknown-unknown
+      - name: Hosted crate tests
+        run: cargo test --locked --manifest-path hosted/Cargo.toml
+      - name: Build static site
+        run: scripts/build-hosted.sh
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Hosted-mode tests against a simulated radio
+        run: node --test tests/hosted-mode.test.js

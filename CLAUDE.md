@@ -18,10 +18,27 @@ through `web/compat.js` (see "Browser support" in README.md). When adding or cha
    which forces every fallback on, with a mouse and with touch (`hasTouch`).
 5. **Say what you checked.** When reporting a change, state whether it needed a fallback.
 
+## Hosted mode: keep the shared core building for the browser
+
+The library (`src/lib.rs`) is also compiled to WebAssembly for hosted mode (see `hosted/` and
+docs/service-discovery.html). `app.rs`, `service.rs`, `store.rs`, `proto.rs`, `util.rs`,
+`files.rs`, `clock.rs` and `link/mod.rs` are shared; `web.rs`, the native transports, `kindle.rs`,
+`eink.rs` and `themes.rs` are native-only. In shared code:
+
+1. **No direct OS calls.** Use `files::` for files, `clock::Instant` for timers, `util::now()` for
+   the time and `util::random()` for random bytes. `std::fs`, `std::time::Instant`,
+   `SystemTime::now()`, threads and `getrandom` don't work in the browser.
+2. **Page API logic goes in `service.rs`,** not in `web.rs`'s HTTP loop, so hosted mode gets it too.
+   Only what needs a native install (scanning for radios, updates, server-side profiles, e-reader
+   pages) belongs in `web.rs`.
+3. **Check the browser build:** `cargo build --lib --target wasm32-unknown-unknown` (after
+   `rustup target add wasm32-unknown-unknown`), and the hosted tests below.
+
 ## Tests
 
 - Web: `cd web && node --test *.test.js`
 - Rust: `cargo test`
+- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml` and `node --test tests/hosted-mode.test.js`
 
 Many web tests run a slice of `web/app.js` in a `vm` sandbox; a new global the slice reads must be
 added to that test's context.

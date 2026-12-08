@@ -1,11 +1,14 @@
-//! Transports to the companion radio. Each open link runs on its own thread and
-//! exchanges whole protocol frames with the UI through channels.
+//! Transports to the companion radio. Each native link runs on its own thread and exchanges
+//! whole protocol frames with the app through channels. In hosted mode the page opens the radio
+//! itself (Web Serial or Web Bluetooth) and passes frames in and out through `Target::Page`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod serial;
+#[cfg(not(target_arch = "wasm32"))]
 mod tcp;
 
 #[cfg(target_os = "linux")]
@@ -35,6 +38,8 @@ pub enum Target {
     Serial(String),
     Tcp(std::net::SocketAddr),
     Ble { id: String, name: String, pin: u32 },
+    /// A radio the page opened itself (hosted mode): `transport` is "serial" or "ble".
+    Page { transport: String, name: String },
 }
 
 impl Target {
@@ -43,6 +48,7 @@ impl Target {
             Target::Tcp(addr) => format!("TCP {addr}"),
             Target::Serial(p) => format!("USB {p}"),
             Target::Ble { name, .. } => format!("BLE {name}"),
+            Target::Page { transport, name } => format!("{} {name}", if transport == "ble" { "BLE" } else { "USB" }),
         }
     }
 }
@@ -61,16 +67,41 @@ pub type Notify = Arc<dyn Fn(LinkEvent) + Send + Sync>;
 pub struct Link {
     tx: Sender<Vec<u8>>,
     stop: Arc<AtomicBool>,
+    /// For a `Target::Page` link: frames waiting for the page to send to the radio.
+    page: Option<Mutex<Receiver<Vec<u8>>>>,
 }
 
 impl Link {
     #[cfg(test)]
     pub(crate) fn fake() -> (Link, std::sync::mpsc::Receiver<Vec<u8>>) {
         let (tx, rx) = channel();
-        (Link { tx, stop: Arc::new(AtomicBool::new(false)) }, rx)
+        (Link { tx, stop: Arc::new(AtomicBool::new(false)), page: None }, rx)
     }
 
     pub fn open(target: Target, notify: Notify) -> Link {
+        if let Target::Page { .. } = target {
+            // The page has already opened the radio: the link is up as soon as it exists.
+            let (tx, rx) = channel::<Vec<u8>>();
+            notify(LinkEvent::Connected);
+            return Link { tx, stop: Arc::new(AtomicBool::new(false)), page: Some(Mutex::new(rx)) };
+        }
+        Self::open_native(target, notify)
+    }
+
+    /// Frames queued for the page to write to the radio (empty for native links).
+    pub fn take_outgoing(&self) -> Vec<Vec<u8>> {
+        self.page.as_ref().map(|rx| drain(&rx.lock().unwrap())).unwrap_or_default()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn open_native(target: Target, notify: Notify) -> Link {
+        notify(LinkEvent::Closed(Some(format!("{} can only be opened by the page in a browser", target.label()))));
+        let (tx, _) = channel();
+        Link { tx, stop: Arc::new(AtomicBool::new(true)), page: None }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_native(target: Target, notify: Notify) -> Link {
         let (tx, rx) = channel::<Vec<u8>>();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
@@ -81,11 +112,12 @@ impl Link {
                     Target::Tcp(addr) => tcp::run(*addr, rx, &st, &notify),
                     Target::Serial(path) => serial::run(path, rx, &st, &notify),
                     Target::Ble { id, pin, .. } => ble::run(id, *pin, rx, &st, &notify),
+                    Target::Page { .. } => Err("the page's own link has no native transport".into()),
                 };
                 notify(LinkEvent::Closed(res.err()));
             })
             .expect("spawn link thread");
-        Link { tx, stop }
+        Link { tx, stop, page: None }
     }
 
     pub fn send(&self, frame: Vec<u8>) {
@@ -109,12 +141,14 @@ pub struct Found {
 }
 
 /// Background BLE scan. Results accumulate in `results` until dropped.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct Scanner {
     pub results: Arc<Mutex<Vec<Found>>>,
     pub error: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Scanner {
     pub fn start(wake: Arc<dyn Fn() + Send + Sync>) -> Scanner {
         let results = Arc::new(Mutex::new(Vec::new()));
@@ -134,6 +168,7 @@ impl Scanner {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Scanner {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -141,6 +176,7 @@ impl Drop for Scanner {
 }
 
 /// Insert or refresh a scan result; returns true if the list changed.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn upsert(list: &Mutex<Vec<Found>>, f: Found) -> bool {
     let mut l = list.lock().unwrap();
     if let Some(e) = l.iter_mut().find(|e| e.id == f.id) {
@@ -157,6 +193,7 @@ pub(crate) fn upsert(list: &Mutex<Vec<Found>>, f: Found) -> bool {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stopped(s: &AtomicBool) -> bool {
     s.load(Ordering::Relaxed)
 }
