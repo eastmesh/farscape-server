@@ -24,7 +24,7 @@ test('a link can ask for a view, as the e-ink page\'s Back to timeline does',()=
   vm.runInContext(app.slice(app.indexOf("const VIEW_KEY="),app.indexOf('function view(next)')),ctx);
   const chat=storage(new Map([['farscape.view.v1','chat']]));
   assert.equal(ctx.startView('?view=timeline',chat),'timeline');
-  assert.equal(ctx.startView('?compat=legacy&view=chat',storage()),'chat');
+  assert.equal(ctx.startView('?lang=en&view=chat',storage()),'chat');
   assert.equal(ctx.startView('',chat),'chat','otherwise the remembered view');
   assert.equal(ctx.startView('?view=kindle',chat),'chat');
   assert.match(app,/params\.delete\('view'\);[^\n]*history\.replaceState/,'the request is not kept for later refreshes');

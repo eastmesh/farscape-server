@@ -2,8 +2,7 @@
 // Hosted mode end to end: the built site (scripts/build-hosted.sh) in Chromium, with a simulated
 // radio standing in for Web Serial and Web Bluetooth. Covers connecting from Settings, receiving
 // and sending, keeping history across a reload, reopening a USB radio by itself, backup and
-// restore, the one-tab lock and the unsupported-browser notice; with a mouse, with touch, and
-// with ?compat=legacy (every fallback in web/compat.js forced on).
+// restore, the one-tab lock and the unsupported-browser notice; with a mouse and with touch.
 // Needs Playwright with Chromium; skips where either is missing.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -83,7 +82,7 @@ async function until(page, what, ok, ms = 10000) {
   }
 }
 
-for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }, { name: 'legacy fallbacks', query: '?compat=legacy' }]) {
+for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }]) {
   test(`hosted site with a USB radio (${mode.name})`, { skip, timeout: 120000 }, async () => {
     const server = await serve();
     const url = `http://127.0.0.1:${server.address().port}${BASE}${mode.query || ''}`;

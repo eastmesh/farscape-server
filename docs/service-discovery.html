@@ -225,7 +225,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
 
 <section id="support">
   <h2><span class="sn">03</span>Browser support</h2>
-  <p class="sub">This is the deciding constraint. Hosted mode needs Web Serial or Web Bluetooth, and only Chromium browsers have them. No fallback in <code>compat.js</code> can add device access to Safari or Firefox.</p>
+  <p class="sub">This is the deciding constraint. Hosted mode needs Web Serial or Web Bluetooth, and only Chromium browsers have them. No script can add device access to Safari or Firefox.</p>
   <div class="scroll"><table class="tbl">
     <thead><tr><th>Browser</th><th>USB (Web Serial)</th><th>Bluetooth (Web Bluetooth)</th><th>Hosted mode</th></tr></thead>
     <tbody>
@@ -240,7 +240,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
   </table></div>
   <p class="note">Every browser on iPhone and iPad uses Safari's engine, so none of them qualify. Exact flag status on Linux, Android USB and the smaller Chromium browsers changes between releases, so confirm it in Phase 0. Both APIs also require HTTPS and a click from the user to open the device picker.</p>
   <div class="callout" style="margin-top:18px">
-    <h4>What this means for the iOS 15+ promise</h4>
+    <h4>What this means for iPhone, iPad and Firefox</h4>
     <p>Hosted mode can't reach Safari users. The installed server (or option 2, a local helper) stays the route for iPhone, iPad and Firefox. The hosted page should detect missing support and point those visitors to the install guide instead of failing.</p>
   </div>
 </section>
@@ -339,7 +339,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Playwright tests against a simulated radio, run in both hosted and installed modes.</li>
         <li>Documentation: a hosted-mode section in the README and a support page for each browser.</li>
       </ul>
-      <p class="note"><b>Status (December 2026): partly done.</b> <code>tests/hosted-ui.test.js</code> runs the built site in Chromium against a simulated radio, over USB and Bluetooth, with a mouse, with touch and with <code>?compat=legacy</code>, and CI runs it. The README has a hosted-mode section. Still to do with real hardware: background tabs (Chrome runs timers in a hidden tab at most once a second, and the radio's own data still wakes the page, so messages should keep arriving) and the firmware and radio matrix.</p>
+      <p class="note"><b>Status (December 2026): partly done.</b> <code>tests/hosted-ui.test.js</code> runs the built site in Chromium against a simulated radio, over USB and Bluetooth, with a mouse and with touch, and CI runs it. The README has a hosted-mode section. Still to do with real hardware: background tabs (Chrome runs timers in a hidden tab at most once a second, and the radio's own data still wakes the page, so messages should keep arriving) and the firmware and radio matrix.</p>
     </div></div>
   </div>
 </section>

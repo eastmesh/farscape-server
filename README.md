@@ -66,14 +66,7 @@ Open `http://<host-ip>:8876/eink` in a Kindle Paperwhite's browser (or any e-rea
 
 ## Browser support
 
-Current Safari, Chrome, Edge, Firefox and Brave get every feature natively. Older browsers back to **iOS/iPadOS 15** (Safari 15.0), and other browsers of that age, get the same features through `web/compat.js`, which detects what is missing and fills it in only there:
-
-- **Dialogs** (settings, search, reader, new chat) use a built-in stand-in where `<dialog>` is missing (Safari before 15.4), with Escape to close, a click-blocking backdrop and focus kept inside.
-- **Theme colours** written with `color-mix()` (Safari before 16.2) are computed in script, so tinted lanes, borders and bubbles keep their colours.
-- **Full-height layouts** track the visible screen height where `dvh` units are missing (Safari before 15.4), so the composer is not hidden behind the toolbar.
-- Small differences remain: keyboard focus rings also show after a tap where `:focus-visible` is missing, `overflow: clip` becomes `hidden`, and scroll chaining and themed scrollbars follow the browser's defaults.
-
-The page records which fallbacks it used in `<html data-compat="…">`. Add `?compat=legacy` to the address to force all of them on a current browser for testing.
+Farscape supports current browsers: Safari and iPhone/iPad from iOS/iPadOS 16.2, Chrome and Edge from 111, and Firefox from 113. Older browsers, including iOS 15, are not supported: the page uses `<dialog>`, `color-mix()`, `dvh` units and other features those versions lack.
 
 ## Themes
 

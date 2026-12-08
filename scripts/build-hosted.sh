@@ -13,7 +13,7 @@ rm -rf "$out"
 mkdir -p "$out/assets" "$out/fonts" "$out/browser"
 
 # The interface: the same files the installed service serves (src/web.rs, ASSETS).
-cp web/compat.js web/channel-audio.js web/app.js web/button-shortcuts.js web/global-search.js "$out/"
+cp web/channel-audio.js web/app.js web/button-shortcuts.js web/global-search.js "$out/"
 cp web/assets/*.png "$out/assets/"
 cp assets/fonts/Lora-Variable.ttf web/fonts/Ubuntu-Light.ttf "$out/fonts/"
 # Themes made with the theme tool live next to an installed service; a hosted site has none.
@@ -33,10 +33,10 @@ v() { sha256sum "$1" | cut -c1-10; }
 
 # The page: absolute paths become relative ones, and the hosted scripts load before app.js
 # (deferred scripts run in order) so their fetch handler is in place when app.js starts.
-python3 - "$out" "$(v "$out/app.js")" "$(v "$out/compat.js")" "$(v "$out/browser/core.js")" \
+python3 - "$out" "$(v "$out/app.js")" "$(v "$out/browser/core.js")" \
   "$(v "$out/browser/transports.js")" "$(v "$out/browser/hosted.js")" "$(v "$out/browser/farscape_hosted.wasm")" <<'PY'
 import json, re, sys
-out, app_v, compat_v, core_v, tr_v, hosted_v, wasm_v = sys.argv[1:]
+out, app_v, core_v, tr_v, hosted_v, wasm_v = sys.argv[1:]
 page = open('web/index.html', encoding='utf-8').read()
 page = page.replace('"/assets/', '"assets/').replace("'/assets/", "'assets/").replace('"/manifest.webmanifest"', '"manifest.webmanifest"')
 assert '/assets/' not in page, 'an absolute asset path is left'
@@ -51,7 +51,6 @@ hosted = ('<script src="browser/core.js?v=%s" defer></script><script src="browse
 app = re.search(r'<script src="app\.js[^"]*" defer></script>', page)
 assert app, 'app.js script tag not found'
 page = page[:app.start()] + hosted + '<script src="app.js?v=%s" defer></script>' % app_v + page[app.end():]
-page = page.replace('<script src="compat.js"></script>', '<script src="compat.js?v=%s"></script>' % compat_v)
 open(out + '/index.html', 'w', encoding='utf-8').write(page)
 
 manifest = json.load(open('web/manifest.webmanifest', encoding='utf-8'))

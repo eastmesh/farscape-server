@@ -155,7 +155,6 @@ fn respond_validated<R: Read + Send + 'static>(req: Request, mime: &str, tag: &s
 
 const ASSETS: &[(&str, &str, &[u8])] = &[
     ("/", "text/html; charset=utf-8", include_bytes!("../web/index.html")),
-    ("/compat.js", "text/javascript; charset=utf-8", include_bytes!("../web/compat.js")),
     ("/channel-audio.js", "text/javascript; charset=utf-8", include_bytes!("../web/channel-audio.js")),
     ("/app.js", "text/javascript; charset=utf-8", include_bytes!("../web/app.js")),
     ("/button-shortcuts.js", "text/javascript; charset=utf-8", include_bytes!("../web/button-shortcuts.js")),
