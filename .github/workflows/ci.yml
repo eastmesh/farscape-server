@@ -38,3 +38,7 @@ jobs:
         with: { node-version: 22 }
       - name: Hosted-mode tests against a simulated radio
         run: node --test tests/hosted-mode.test.js
+      - name: Install Chromium for the browser tests
+        run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Hosted site in a browser, against a simulated radio
+        run: node --test tests/hosted-ui.test.js

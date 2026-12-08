@@ -121,22 +121,26 @@ npm ci && npm test                          # Browser-side tests (Node)
 
 The default listener is all IPv4 interfaces at port 8876. Set `MESHCORE_BIND` or use `--bind IP:PORT` to choose another address. The browser can connect to a companion attached to the host; a browser on a different device does not directly access its local USB or Bluetooth radios.
 
-## Hosted mode (in development)
+## Hosted mode
 
-Hosted mode will let Farscape be served as static files from one public address, with each visitor's own radio connected straight to their browser over USB (Web Serial) or Bluetooth (Web Bluetooth). The plan is in [docs/service-discovery.html](docs/service-discovery.html). It works only in Chromium browsers (Chrome, Edge) and needs HTTPS or localhost; Safari, Firefox and iPhone/iPad users keep using the installed service.
+Hosted mode serves Farscape as static files from one public address, with each visitor's own radio connected straight to their browser over USB (Web Serial) or Bluetooth (Web Bluetooth). Nothing but the page passes through the host: messages, contacts and settings stay in the visitor's browser. The plan is in [docs/service-discovery.html](docs/service-discovery.html).
 
-Progress so far:
-
-- **Phase 0:** a radio test page (`web/hosted/index.html`) that reads a radio's details, channels and contacts without changing anything, and ends with a report (no names, keys or messages) for the browser and operating system support table in the plan.
-- **Phase 1:** the companion service is shared. `src/lib.rs` holds it for both builds: `src/service.rs` answers the page's state and actions, and the installed server (`src/web.rs`) serves it over HTTP. `hosted/` compiles the same library to WebAssembly, where the page passes radio data in and out and stores the files the service writes. The installed service behaves as before.
+- **Browsers:** connecting a radio needs Chrome or Edge (Chrome on Android for Bluetooth) and HTTPS (or localhost). Elsewhere the page says so; Safari, Firefox and iPhone/iPad users keep using the installed service.
+- **Same interface:** the page is the installed service's own `web/index.html` and `app.js`. The companion service (`src/service.rs` and the rest of `src/lib.rs`) is compiled to WebAssembly by `hosted/`, and `web/hosted/hosted.js` answers the page's API requests from it.
+- **Connecting:** Settings → Connection, choose USB or Bluetooth, then Connect and pick the radio in the browser's list. A USB radio the site was given reopens by itself on later visits and when plugged back in. Bluetooth radios are chosen again after a reload (browsers don't allow reconnecting by themselves yet).
+- **Data:** kept in the browser's IndexedDB. Settings → Connection → *Data in this browser* downloads and restores a backup. Only one tab at a time runs Farscape.
+- **Not in the browser version:** TCP radios, scanning, the PIN box (the operating system asks), updates (the site updates itself), profiles kept on a server, and the e-reader page.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-scripts/build-hosted.sh                     # Builds dist/hosted
-python3 -m http.server -d dist/hosted 8080  # Then open http://localhost:8080 in Chrome or Edge
+scripts/build-hosted.sh                     # Builds the site into dist/hosted; upload that folder to any HTTPS host
+python3 -m http.server -d dist/hosted 8080  # Or try it at http://localhost:8080 in Chrome or Edge
 cargo test --manifest-path hosted/Cargo.toml --locked
 node --test tests/hosted-mode.test.js       # The service in WebAssembly against a simulated radio
+node --test tests/hosted-ui.test.js         # The built site in Chromium (needs Playwright)
 ```
+
+`dist/hosted/radio-test.html` reads a radio's details without changing anything and ends with a report (no names, keys or messages) for the browser support table in the plan.
 
 ## Security
 

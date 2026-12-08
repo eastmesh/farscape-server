@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { loadCore, splitFrames } = require('../web/hosted/core.js');
-const { SerialLink, BleLink, support } = require('../web/hosted/transports.js');
+const { SerialLink, BleLink, probeLink, support, portName } = require('../web/hosted/transports.js');
 const { probe, report } = require('../web/hosted/probe.js');
 const { serialPort, bleDevice, channelPost } = require('./fake-radio.js');
 
@@ -52,7 +52,7 @@ test('core formats times with the page clock and time zone', { skip }, async () 
 
 test('probe over Web Serial reads the radio, channels and contacts', { skip }, async () => {
   const port = serialPort({ pushBetween: true });
-  const link = await new SerialLink(await core()).open(port);
+  const link = probeLink(await new SerialLink().open(port), await core());
   const logs = [];
   const r = await probe(link, { log: m => logs.push(m), timeoutMs: 2000 });
   assert.deepEqual(port.opened, { baudRate: 115200 });
@@ -84,7 +84,7 @@ test('probe over Web Serial reads the radio, channels and contacts', { skip }, a
 test('probe over Web Bluetooth sends one frame per write', { skip }, async () => {
   const dev = bleDevice();
   const statuses = [];
-  const link = await new BleLink(await core()).open(dev, null, s => statuses.push(s));
+  const link = probeLink(await new BleLink().open(dev, null, s => statuses.push(s)), await core());
   const r = await probe(link, { timeoutMs: 2000 });
   assert.deepEqual(r.errors, []);
   assert.equal(r.contacts.length, 3);
@@ -190,6 +190,11 @@ test('the whole service runs in the browser build: connect, sync, send, and keep
 test('frames for Bluetooth are split out of the serial framing', () => {
   assert.deepEqual(splitFrames(Uint8Array.of(0x3C, 2, 0, 22, 3, 0x3C, 1, 0, 1)).map(f => [...f]), [[22, 3], [1]]);
   assert.deepEqual(splitFrames(new Uint8Array(0)), []);
+});
+
+test('USB radios are named by their USB ids', () => {
+  assert.equal(portName({ getInfo: () => ({ usbVendorId: 0x239a, usbProductId: 0x8029 }) }), 'USB radio 239a:8029');
+  assert.equal(portName({ getInfo: () => ({}) }), 'USB radio');
 });
 
 test('support needs a secure page and the device APIs', () => {

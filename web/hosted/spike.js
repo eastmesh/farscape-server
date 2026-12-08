@@ -56,10 +56,12 @@
   async function connect(kind){
     setBusy(true);
     transport=kind==='usb'?'USB (Web Serial)':'Bluetooth (Web Bluetooth)';
-    const l=kind==='usb'?new T.SerialLink(core):new T.BleLink(core);
+    const raw=kind==='usb'?new T.SerialLink():new T.BleLink();
+    let l;
     try {
       log('Choose your radio in the browser\'s list…');
-      await (kind==='usb'?l.open():l.open(null,null,log));
+      await (kind==='usb'?raw.open():raw.open(null,null,log));
+      l=T.probeLink(raw,core);
     } catch(e){
       log((e && e.name==='NotFoundError')?'No radio chosen.':'Could not connect: '+(e && e.message||e));
       setBusy(false);

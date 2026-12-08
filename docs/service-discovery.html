@@ -293,7 +293,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Keep <code>cargo test</code> and the web tests passing at every step.</li>
       </ul>
       <div class="gate"><b>Done when:</b> the installed version behaves the same, and the core builds for both targets in CI.</div>
-      <p class="note"><b>Status (December 2026): done.</b> The crate is now a library (<code>src/lib.rs</code>) with a small binary. Instead of traits, each piece that needs the operating system has two builds chosen at compile time: <code>clock.rs</code> (timers), <code>files.rs</code> (files natively; memory the page saves in the browser) and <code>util::random</code>. <code>Target::Page</code> is a link the page opened itself. <code>service.rs</code> now holds state, actions, room logins and reconnecting; <code>web.rs</code> keeps HTTP, files, scanning, updates, profiles and the e-reader pages. The old and new builds give the same answers against <code>tools/radio_sim.py</code>. <code>.github/workflows/ci.yml</code> builds and tests both targets. Phase 2 has started: <code>hosted/</code> already exposes the state, settings, contacts, action and link calls, and a test runs the whole service in WebAssembly against a simulated radio.</p>
+      <p class="note"><b>Status (December 2026): done.</b> The crate is now a library (<code>src/lib.rs</code>) with a small binary. Instead of traits, each piece that needs the operating system has two builds chosen at compile time: <code>clock.rs</code> (timers), <code>files.rs</code> (files natively; memory the page saves in the browser) and <code>util::random</code>. <code>Target::Page</code> is a link the page opened itself. <code>service.rs</code> now holds state, actions, room logins and reconnecting; <code>web.rs</code> keeps HTTP, files, scanning, updates, profiles and the e-reader pages. The old and new builds give the same answers against <code>tools/radio_sim.py</code>. <code>.github/workflows/ci.yml</code> builds and tests both targets.</p>
     </div></div>
     <div class="phase" style="--c:var(--mint)"><div class="card">
       <div class="meta"><span class="num">PHASE 2</span><span class="len">1–2 weeks</span></div>
@@ -303,6 +303,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Add <code>web/transport.js</code> and route the page's two <code>fetch</code> calls through it.</li>
         <li>Drive the core's tick from incoming radio data and a timer, not the 1.5&nbsp;s HTTP poll.</li>
       </ul>
+      <p class="note"><b>Status (December 2026): done.</b> Without wasm-bindgen: the plain C ABI from Phase 0 grew the service calls (<code>hosted/src/page.rs</code>). <code>web/hosted/hosted.js</code> answers every <code>/api/...</code> request <code>app.js</code> makes from the service in WebAssembly, so <code>app.js</code> is unchanged. A 100&nbsp;ms timer and each read from the radio run the service.</p>
       <div class="gate"><b>Done when:</b> the unchanged interface sends and receives channel messages and DMs in hosted mode.</div>
     </div></div>
     <div class="phase" style="--c:var(--sky)"><div class="card">
@@ -314,6 +315,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Export and import of history and layout, and a warning when storage could be cleared.</li>
         <li>Lock to one tab per radio, since a serial port can only be opened once.</li>
       </ul>
+      <p class="note"><b>Status (December 2026): done.</b> <code>web/hosted/transports.js</code> holds both links; a USB radio the site was given reopens by itself on load and when plugged back in. Every file the service writes is kept in IndexedDB (saved each second and when the tab is hidden). Settings → Connection has <i>Download backup</i> and <i>Restore backup</i>, and the page asks the browser to keep its storage. Web Locks hold the page to one tab.</p>
       <div class="gate"><b>Done when:</b> a session survives a reload, and history survives closing the browser.</div>
     </div></div>
     <div class="phase" style="--c:var(--violet)"><div class="card">
@@ -325,6 +327,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Detect unsupported browsers and show a clear install path for Safari and Firefox users.</li>
         <li>Hide what doesn't apply: TCP, updates, scan and the e-reader link.</li>
       </ul>
+      <p class="note"><b>Status (December 2026): done.</b> <code>scripts/build-hosted.sh</code> builds the real interface into <code>dist/hosted</code>, with relative paths (so it runs from any folder), hashed <code>?v=</code> names, a Content Security Policy, a network-first service worker and a notice for browsers without USB or Bluetooth. The radio test page is <code>radio-test.html</code>.</p>
       <div class="gate"><b>Done when:</b> it's deployed to a test address and used by testers with their own radios.</div>
     </div></div>
     <div class="phase" style="--c:var(--rose)"><div class="card">
@@ -336,6 +339,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Playwright tests against a simulated radio, run in both hosted and installed modes.</li>
         <li>Documentation: a hosted-mode section in the README and a support page for each browser.</li>
       </ul>
+      <p class="note"><b>Status (December 2026): partly done.</b> <code>tests/hosted-ui.test.js</code> runs the built site in Chromium against a simulated radio, over USB and Bluetooth, with a mouse, with touch and with <code>?compat=legacy</code>, and CI runs it. The README has a hosted-mode section. Still to do with real hardware: background tabs (Chrome runs timers in a hidden tab at most once a second, and the radio's own data still wakes the page, so messages should keep arriving) and the firmware and radio matrix.</p>
     </div></div>
   </div>
 </section>

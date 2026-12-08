@@ -289,6 +289,10 @@ pub(crate) fn link_json(app: &App, saved: Option<&Target>, paused: bool) -> Valu
 
 pub(crate) fn decode_target(v: &Value) -> Option<Target> {
     let e=v["endpoint"].as_str().filter(|s| !s.is_empty() && !s.contains('\0'))?;
+    if v["page"]==true {
+        let transport=v["kind"].as_str().filter(|k|matches!(*k,"serial"|"ble"))?;
+        return Some(Target::Page{transport:transport.into(),name:e.into()});
+    }
     match v["kind"].as_str()? {
         "tcp" => e.parse::<SocketAddr>().ok().filter(|a|a.port()!=0 && !a.ip().is_unspecified()).map(Target::Tcp),
         "serial" => Some(Target::Serial(e.into())),
@@ -393,9 +397,8 @@ impl Service {
             match crate::store::save_conversation_ids(&self.ids) { Ok(()) => self.saved_ids = self.ids.len(), Err(e) => { app.note(format!("Could not save conversation numbers: {e}")); self.saved_ids = self.ids.len(); } }
         }
         if let Some(t)=self.pending.as_ref().filter(|_|app.connected() && app.me.is_some()) {
-            // A radio the page opened can't be reopened without the visitor, so it isn't saved for reconnecting.
-            if matches!(t,Target::Page{..}) {self.pending=None;}
-            else if save_target(&self.profile,Some(t)).is_ok(){self.saved=self.pending.take();} else {self.pending=None; app.toast("Could not save companion connection".into());}
+            // A radio the page opened is saved too: the page reopens it (never this service), if the browser allows.
+            if save_target(&self.profile,Some(t)).is_ok(){self.saved=self.pending.take();} else {self.pending=None; app.toast("Could not save companion connection".into());}
         }
         if let Some(t)=startup_retry_target(self.paused,app.conn==Conn::Disconnected,Instant::now()>=self.retry,self.pending.as_ref(),self.saved.as_ref()) {
             app.remotes.clear();app.connect(t);self.retry=Instant::now()+Duration::from_secs(10);
@@ -798,7 +801,7 @@ mod tests {
     fn companion_profiles_reopen_and_can_be_forgotten() {
         let dir=std::env::var_os("TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("mesh-profile-test-{}",std::process::id()));
         std::fs::create_dir(&dir).unwrap(); let path=dir.join("profile.json");
-        for target in [Target::Tcp("127.0.0.1:4500".parse().unwrap()),Target::Serial("/dev/ttyACM0".into()),Target::Ble{id:"id".into(),name:"Companion".into(),pin:123456}] {
+        for target in [Target::Tcp("127.0.0.1:4500".parse().unwrap()),Target::Serial("/dev/ttyACM0".into()),Target::Ble{id:"id".into(),name:"Companion".into(),pin:123456},Target::Page{transport:"ble".into(),name:"MeshCore-1a2b".into()}] {
             save_target(&path,Some(&target)).unwrap(); assert_eq!(load_target(&path),Some(target));
         }
         #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);}

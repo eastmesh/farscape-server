@@ -38,7 +38,9 @@ docs/service-discovery.html). `app.rs`, `service.rs`, `store.rs`, `proto.rs`, `u
 
 - Web: `cd web && node --test *.test.js`
 - Rust: `cargo test`
-- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml` and `node --test tests/hosted-mode.test.js`
+- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js` and
+  `node --test tests/hosted-ui.test.js` (the built site in Chromium; `web/hosted/hosted.js` adapts the page, so
+  check it there when changing Settings → Connection or the `/api/` calls in `app.js`)
 
 Many web tests run a slice of `web/app.js` in a `vm` sandbox; a new global the slice reads must be
 added to that test's context.
