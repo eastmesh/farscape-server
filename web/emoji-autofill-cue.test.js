@@ -32,10 +32,10 @@ test('auto emoji height does not depend on :has(), and refits after resizes and 
  assert.match(app,/renderRulerTicks\(ruler\);syncCollapseControlPlacement\(\);scheduleAutoEmojiRefit\(\);/);
 });
 
-test('vivid mode shades the selected track by 10% and the selected message by 20%',()=>{
+test('vivid mode shades the selected track header by 10%, outlines its lane and shades the selected message by 20%',()=>{
  const css=html.slice(html.indexOf('/* Vivid selection'));
  assert.match(css,/\.row\[data-track-key\]\.active \.track-header\{background:color-mix\(in srgb,var\(--track\) 90%,#000\)\}/);
- assert.match(css,/\.row\[data-track-key\]\.active \.lane\{background-color:color-mix\(in srgb,var\(--track\) 90%,#000\)\}/);
+ assert.match(css,/\.row\[data-track-key\]\.active \.lane\{box-shadow:inset 0 0 0 2px var\(--track-ink,#111\)\}/);
  assert.match(css,/\.clip\[aria-current=true\]:not\(\.dm-failed\)\{background:color-mix\(in srgb,var\(--bubble-color,var\(--track\)\) 80%,#000\)\}/);
 });
 
@@ -75,4 +75,9 @@ test('autofill covers channels, then rooms and DMs that have a track',()=>{
   trackMessages:id=>[10,11,12,14,15].includes(id)?[[id]]:[],addedTimelineTracks:new Set(['room:16']),trackKey:(k,id)=>`${k}:${id}`};
  vm.createContext(ctx);vm.runInContext(code,ctx);
  assert.deepEqual([...ctx.autofillConversationKeys()],['c0','c1','room:ad','room:h','dm:a','dm:z']);
+});
+
+test('a selected track is outlined in its colour like a selected group, not shaded',()=>{
+ assert.match(html,/#board \.row\.track-group-row\.active \.track-group-bar,#board \.row\[data-track-key\]\.active \.lane\{box-shadow:inset 0 0 0 2px var\(--track\)\}/);
+ assert.doesNotMatch(html,/\.active \.lane\{background-color:(color-mix|#)/,'no theme shades the selected lane');
 });

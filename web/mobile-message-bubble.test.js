@@ -6,7 +6,7 @@ test('mobile hold menu is the same floating Copy/Reply/Favourite bubble as deskt
  assert.doesNotMatch(html,/mobile-message-bubble/);
  const show=source.slice(source.indexOf('function showMessageActionsBubble('),source.indexOf('messageActionFavorite.onclick='));
  assert.ok(!show.includes('matchMedia'));
- assert.ok(show.includes('[messageActionCopy,messageActionReply,messageActionFavorite]'));
+ assert.ok(show.includes('[messageActionRetry]:[]),messageActionCopy,messageActionReply,messageActionFavorite]'));
  assert.ok(show.includes('replaceChildren(...buttons)'));
 });
 test('mobile message inspection no longer diverts to a separate bubble',()=>{

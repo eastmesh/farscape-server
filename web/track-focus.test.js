@@ -6,5 +6,6 @@ test('track double activation focuses one track and can restore all',()=>{
  assert.match(app,/function toggleTrackFocus\(/);
  assert.match(app,/focusedTrackKey/);
  assert.match(app,/focusedTrackKey\s*===\s*key\s*\?\s*null\s*:\s*key/);
- assert.match(app,/filter\(t=>!focusedTrackKey\s*\|\|\s*trackKey\(t.kind,t.id\)===focusedTrackKey\)/);
+ assert.match(app,/const inFocus=t=>!focusedTrackKey \|\| \(focusedGroup \? trackGroupOf\(trackKey\(t\.kind,t\.id\)\)===focusedGroup : trackKey\(t\.kind,t\.id\)===focusedTrackKey\);/);
+ assert.match(app,/\.filter\(inFocus\)\.sort\(/);
 });

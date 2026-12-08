@@ -46,8 +46,8 @@ test('palette dialog offers none, existing and new groups; settings has a Groups
 
 test('timeline renders each group bar before its tracks and skips collapsed tracks',()=>{
  assert.match(app,/if\(unit\.group\) displayRows\.push\(\{groupBar:unit\.group,items:unit\.items\}\);/);
- assert.match(app,/if\(!unit\.group \|\| !collapsedTrackGroups\.has\(unit\.group\)\)/);
- assert.match(app,/for\(const entry of displayRows\) \{\n    if\(entry\.groupBar\) \{\n      const bar=groupRow\(entry\.groupBar,entry\.items\);/);
+ assert.match(app,/if\(!unit\.group \|\| \(!focusedGroup && !collapsedTrackGroups\.has\(unit\.group\)\)\)/);
+ assert.match(app,/for\(const entry of displayRows\) \{\n    if\(entry\.groupBar\) \{\n      const focused=entry\.groupBar===focusedGroup,bar=groupRow\(entry\.groupBar,entry\.items,focused\);/);
 });
 
 test('groups keep a colour that can be set on creation and edited later',()=>{
@@ -69,13 +69,17 @@ test('collapsed group bars can show their tracks\' messages',()=>{
  ctx.setShowCollapsedGroupMessages(true);assert.equal(values.get('farscape.collapsed-group-messages.v1'),'on');
  ctx=load(values);assert.equal(vm.runInContext('showCollapsedGroupMessages',ctx),true);
  assert.match(html,/<input id="showCollapsedGroupMessages" type="checkbox"> Show messages in collapsed group bars/);
- assert.match(app,/if\(!collapsed \|\| !showCollapsedGroupMessages\) return null;/);
- assert.match(app,/trackRows\.push\(\{lane:bar,i:null,kind:null,trackIds:entry\.items\.map\(t=>t\.id\),rowHeight,clipInset:lines===1\?0:3\}\);/);
+ assert.match(app,/if\(!focused && \(!collapsed \|\| !showCollapsedGroupMessages\)\) return null;/);
+ assert.match(app,/trackRows\.push\(\{lane:bar,i:null,kind:null,trackIds:entry\.items\.map\(t=>t\.id\),rowHeight,clipInset:lines===1&&!focused\?0:3\}\);/);
  assert.match(html,/:is\(\.row\[data-track-key\],\.row\.group-message-row\) \.clip\{/);
- const merged=app.slice(app.indexOf('function timelineRowMessages'),app.indexOf('function newestTime'));
- const c={trackMessages:id=>({1:[[1,10],[1,30]],2:[[2,20]]})[id]||[],compareMessages:(a,b)=>a[1]-b[1]};vm.createContext(c);vm.runInContext(merged,c);
- assert.deepEqual(c.timelineRowMessages({trackIds:[1,2]}).map(m=>m[1]),[10,20,30]);
- assert.deepEqual(c.timelineRowMessages({i:2}).map(m=>m[1]),[20]);
+ const merged=app.slice(app.indexOf('const compareMessages='),app.indexOf('function newestTime'));
+ const c={Map};vm.createContext(c);vm.runInContext(`var data=[[1,30],[2,20],[1,10]];${merged};this.setData=d=>{data=d;};`,c);
+ const bar={trackIds:[1,2]},first=c.timelineRowMessages(bar);
+ assert.deepEqual([...first.map(m=>m[1])],[10,20,30]);
+ assert.deepEqual([...c.timelineRowMessages({i:2}).map(m=>m[1])],[20]);
+ assert.equal(c.timelineRowMessages(bar),first,'a redraw reuses the merged list');
+ c.setData([[1,30],[2,20],[1,10],[2,40]]);
+ assert.deepEqual([...c.timelineRowMessages(bar).map(m=>m[1])],[10,20,30,40],'new messages rebuild it');
 });
 
 const fnSource=name=>{const start=app.indexOf(`function ${name}(`);let depth=0,i=app.indexOf('{',start);for(;i<app.length;i++){if(app[i]==='{')depth++;else if(app[i]==='}'&&--depth===0)break;}return app.slice(start,i+1);};
@@ -96,8 +100,8 @@ test('group bars follow the global track height unless they have their own',()=>
  ctx.resetTrackGroupHeights();assert.deepEqual([...ctx.state().trackGroups.map(g=>g.heightLines)],[null,null,null]);
  assert.match(fnSource('setGlobalTrackHeight'),/resetTrackGroupHeights\(\)/,'the height slider resizes groups too');
  assert.match(fnSource('resetAllTrackHeights'),/resetTrackGroupHeights\(\)/);
- assert.match(app,/const lines=collapsed\?trackGroupHeightLines\(group\):1,rowHeight=trackHeightForLines\(lines,mobileTracks\);\n    r\.classList\.toggle\('compact-track-row',lines===1\);\n    bar\.style\.height=bar\.style\.minHeight=`\$\{rowHeight\+2\}px`;/,'a closed group bar takes its height; an open one is a single line');
- assert.match(app,/header\.append\(toggle,actions,heightControls,\.\.\.\(collapsed\?\[resize\]:\[\]\)\);/,'only a closed group bar can be resized');
+ assert.match(app,/const lines=collapsed\?trackGroupHeightLines\(group\):1,rowHeight=focused\?focusedRowHeight\(lines\):trackHeightForLines\(lines,mobileTracks\);\n    r\.classList\.toggle\('compact-track-row',lines===1&&!focused\);[^\n]*\n    bar\.style\.height=bar\.style\.minHeight=`\$\{focused\?rowHeight:rowHeight\+2\}px`;/,'a closed group bar takes its height; an open one is a single line');
+ assert.match(app,/header\.append\(toggle,actions,heightControls,\.\.\.\(collapsed&&!focused\?\[resize\]:\[\]\)\);/,'only a closed group bar can be resized');
  assert.match(app,/resize\.setAttribute\('aria-label',`Resize group: \$\{group\.name\}`\)/);
  assert.match(app,/const groupRowEl=resize\.closest\('\.row\[data-track-group-row\]'\);/,'any group bar can be drag-resized');
  assert.match(app,/trackResize=\{id:e\.pointerId,row:groupRowEl,handle:resize,kind:'group',groupId/);
@@ -119,7 +123,7 @@ test('groups have a bar style that persists and falls back to stripes',()=>{
 
 test('group headers have the same reorder, hide and palette controls as tracks',()=>{
  assert.match(app,/actions\.append\(reorder,hide,colorButton\);\n    const heightControls=element\('div','','track-height-controls'\);\n    heightControls\.hidden=!showTrackHeightButtons;\n    const decrease=element\('button','−','track-height-decrease'\)[^\n]*\n[^\n]*decrease\.disabled=lines<=1;/,'groups use the track action strip and height buttons');
- assert.match(app,/header\.append\(toggle,actions,heightControls,\.\.\.\(collapsed\?\[resize\]:\[\]\)\);/);
+ assert.match(app,/header\.append\(toggle,actions,heightControls,\.\.\.\(collapsed&&!focused\?\[resize\]:\[\]\)\);/);
  assert.match(app,/colorButton\.onclick=e=>\{e\.stopPropagation\(\);openTrackGroupSettings\(id\);\};/,'the palette opens the group settings dialog');
  for(const id of ['trackGroupSettingsDialog','trackGroupSettingsName','trackGroupSettingsEmoji','trackGroupSettingsColor','trackGroupSettingsFollow','trackGroupSettingsStyle','trackGroupSettingsDelete'])assert.ok(html.includes(`id="${id}"`),id);
  assert.match(app,/hide\.setAttribute\('aria-pressed',String\(isHidden\)\);/);
@@ -135,7 +139,7 @@ test('group labels follow the channel label setting and auto emoji sizing',()=>{
  const fill=app.slice(app.indexOf('function fillTrackGroupLabel('),app.indexOf('function channelTrackLabel('));
  const el=(tag,text,cls)=>({text,cls});
  const run=(mode,emoji)=>{const toggle={children:[],classList:{add(){}},replaceChildren(...c){this.children=c;},append(...c){this.children.push(...c);}};
-  const c={element:el,channelLabelMode:mode};vm.createContext(c);vm.runInContext(fill,c);c.fillTrackGroupLabel(toggle,{name:'Nets',emoji},false);return toggle.children.map(n=>n.cls);};
+  const c={element:el,channelLabelMode:mode,trackEmojiMark:t=>el('span',t,'track-emoji')};vm.createContext(c);vm.runInContext(fill,c);c.fillTrackGroupLabel(toggle,{name:'Nets',emoji},false);return toggle.children.map(n=>n.cls);};
  assert.deepEqual(run('emoji','📡'),['track-group-chevron','track-emoji'],'emoji mode hides the name');
  assert.deepEqual(run('emoji-name','📡'),['track-group-chevron','track-emoji','track-group-name']);
  assert.deepEqual(run('name','📡'),['track-group-chevron','track-group-name']);
@@ -144,4 +148,47 @@ test('group labels follow the channel label setting and auto emoji sizing',()=>{
  assert.match(app,/querySelectorAll\('\.row\[data-track-key\] > \.lane,\.row\[data-track-group-row\] > \.track-group-bar'\)/,'and refits them on resize');
  assert.match(app,/label\.querySelector\('\.track-type-icon,\.track-group-chevron'\)/);
  assert.match(html,/#board :is\(\.row\[data-track-key\],\.row\.track-group-row\):not\(\.compact-track-row\) \.track-header \.name\.has-track-emoji\{height:auto\}/);
+});
+test('a group bar works the timeline like a lane; only the group name collapses it',()=>{
+ assert.match(app,/const timelineLanes='\.lane,\.track-group-bar';/);
+ for(const handler of ["board.addEventListener('wheel', e => {\n  const lane=e.target.closest(timelineLanes);","const lane = e.target.closest(timelineLanes);\n  if (!lane || e.target.closest('button')","board.addEventListener('gesturestart',e=>{if(!e.target.closest?.(timelineLanes))return;"])assert.ok(app.includes(handler),handler);
+ const groupRow=app.slice(app.indexOf('function groupRow('),app.indexOf("const ruler = existingRuler"));
+ assert.doesNotMatch(groupRow,/bar\.onclick/,'tapping or dragging the bar no longer collapses the group');
+ assert.match(groupRow,/toggle\.onclick=e=>trackEmojiClick\(e,\(\)=>focused\?toggleTrackFocus\(key\):toggleTrackGroupCollapsed\(id\)/);
+ assert.match(html,/\.track-group-bar\{[^}]*cursor:grab;touch-action:pan-y;/);
+});
+
+test('double-clicking a group bar focuses the group: one bar of all its messages fills the timeline',()=>{
+ assert.match(app,/const focusedGroup=focusedTrackKey\?\.startsWith\('group:'\) \? focusedTrackKey\.slice\(6\) : null;/);
+ assert.match(app,/if\(focusedTrackKey\?\.startsWith\('group:'\) && !trackGroupById\(focusedTrackKey\.slice\(6\)\)\)\{focusedTrackKey=null;/,'a deleted group lets go of the focus');
+ const groupRow=app.slice(app.indexOf('function groupRow('),app.indexOf("const ruler = existingRuler"));
+ assert.match(groupRow,/collapsed=focused\|\|collapsedTrackGroups\.has\(id\)/,'a focused group shows as one bar, open or closed');
+ assert.match(groupRow,/if\(focused\)heightControls\.hidden=true;/);
+ assert.match(groupRow,/header\.addEventListener\('click',e=>\{if\(!e\.target\.closest\('button,input,\.track-resize-edge'\)\)selectTrackGroup\(id\);\}\);/,'the empty header selects it, as a track header does');
+ assert.match(groupRow,/r\.classList\.toggle\('active',selectedTrackGroup===id\)/);
+ // The bar runs through the same tap code as a track's lane, timed by the page so touch works.
+ const end=app.slice(app.indexOf('function endDrag('),app.indexOf("for (const type of ['pointerup','pointercancel','lostpointercapture'])"));
+ const now={t:0},tasks=[],c={lastTrackTap:null,trackTapTimer:0,trackClickAction:'select',focused:[],selected:[],cue:[],performance:{now:()=>now.t},
+  tapTime:e=>e&&e.timeStamp>0?e.timeStamp:now.t,liveTrack:false,reorderDrag:null,trackResize:null,Math,
+  board:{classList:{remove(){}}},drag:null,toggleTrackFocus:k=>c.focused.push(k),selectTrackGroup:id=>c.selected.push(id),selectTrack:i=>c.selected.push(i),
+  handleTimelineBackgroundClick:()=>c.cue.push(1),setTimeout:fn=>{tasks.push(fn);return tasks.length},clearTimeout:id=>{tasks[id-1]=null;}};
+ vm.createContext(c);vm.runInContext(end,c);
+ const bar=id=>({classList:{contains:k=>k==='track-group-bar'},closest:()=>({dataset:{trackGroupRow:id}})});
+ const tap=(lane,t,x=10,stamp)=>{now.t=t;c.drag={id:1,lane,moved:false,hasClip:false};c.endDrag({type:'pointerup',pointerId:1,clientX:x,clientY:10,timeStamp:stamp});};
+ const flush=()=>{for(const fn of tasks.splice(0))fn?.();};
+ tap(bar('a'),0);assert.deepEqual([...c.selected],['a'],'one tap selects the group');assert.equal(c.cue.length,0,'and leaves the cue alone, so nothing redraws');
+ tap(bar('a'),300,12);flush();assert.deepEqual([...c.focused],['group:a'],'two taps focus it');
+ now.t=1000;tap(bar('a'),1000);tap(bar('b'),1200);tap(bar('b'),2000);flush();
+ assert.deepEqual([...c.focused],['group:a'],'another bar, or too slow, is not a double tap');
+ // On a slow device a redraw can delay the second handler; the taps' own times still count.
+ c.lastTrackTap=null;tap(bar('a'),5000,10,5000);tap(bar('a'),5900,10,5250);flush();
+ assert.deepEqual([...c.focused],['group:a','group:a'],'timed by the events, not by when they were handled');
+ tap({classList:{contains:()=>false}},9000);assert.equal(c.cue.length,1,'the ruler still sets the cue');
+ assert.match(app,/const tapTime=e=>e&&e\.timeStamp>0\?e\.timeStamp:performance\.now\(\);/);
+});
+test('in the compact track column a group header is cut to its bar, as a track header is, so the bar fills the row',()=>{
+ const html=fs.readFileSync(__dirname+'/index.html','utf8');
+ assert.match(html,/body\.compact-track-column #board \.row\.track-group-row \.track-header\{overflow:hidden;max-height:var\(--group-bar-height,none\)\}/);
+ assert.match(app,/bar\.style\.height=bar\.style\.minHeight=`\$\{focused\?rowHeight:rowHeight\+2\}px`;r\.style\.setProperty\('--group-bar-height',bar\.style\.height\);/);
+ assert.match(app,/groupBar\.style\.height=groupBar\.style\.minHeight=`\$\{height\+2\}px`;row\.style\.setProperty\('--group-bar-height',groupBar\.style\.height\);/,'and while its edge is dragged');
 });

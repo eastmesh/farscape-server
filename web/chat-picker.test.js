@@ -18,7 +18,7 @@ test('polling preserves keyboard focus on the same conversation result', () => {
   const document = {activeElement:null};
   function node(tag,text='') { return {tag,textContent:text,dataset:{},children:[], value:'', setAttribute(){}, append(child){this.children.push(child);this.firstElementChild=this.children[0]}, replaceChildren(...children){if(this.children.includes(document.activeElement)) document.activeElement=null;this.children=children;this.firstElementChild=children[0]}, focus(){document.activeElement=this}}; }
   const nodes={search:node('input'),conversations:node('div'),newChatTarget:node('select'),timelineChatTarget:node('select'),chatPickerDialog:{open:true,close(){this.open=false}}};
-  const context={document,$:id=>nodes[id],element:node,channels:['#public','#ops'],contacts:new Map(),activeChannel:0,newestTime:()=>NaN,openConversation(){}};
+  const context={document,$:id=>nodes[id],element:node,channels:['#public','#ops'],contacts:new Map(),activeChannel:0,newestTime:()=>NaN,chatUnreadCount:()=>0,openConversation(){}};
   vm.createContext(context); vm.runInContext(sidebar,context);
   context.sidebar(); const focused=nodes.conversations.children.find(x=>x.dataset.destination==='1'); focused.focus();
   context.sidebar();
@@ -40,7 +40,7 @@ test('refresh keeps a pending timeline destination until submit', () => {
   function node(tag,text='') { return {tag,textContent:text,dataset:{},children:[],value:'',setAttribute(){},append(child){this.children.push(child)},replaceChildren(...children){this.children=children;this.firstElementChild=children[0]}}; }
   const nodes={search:node('input'),conversations:node('div'),timelineChatTarget:node('select'),timelineChatDialog:{open:true}};
   nodes.timelineChatTarget.value='1';
-  const context={document:{activeElement:null},$:id=>nodes[id],element:node,channels:['#public','#ops'],contacts:new Map(),activeChannel:0,newestTime:()=>NaN};
+  const context={document:{activeElement:null},$:id=>nodes[id],element:node,channels:['#public','#ops'],contacts:new Map(),activeChannel:0,newestTime:()=>NaN,chatUnreadCount:()=>0};
   vm.createContext(context);vm.runInContext(sidebar,context);context.sidebar();
   assert.equal(nodes.timelineChatTarget.value,'1');
 });

@@ -4,6 +4,7 @@
 #![allow(clippy::manual_is_multiple_of)]
 
 mod app;
+mod eink;
 mod kindle;
 mod link;
 mod proto;

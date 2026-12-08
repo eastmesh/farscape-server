@@ -41,5 +41,5 @@ test('a double tap counts even where the browser reports no click count',()=>{
 });
 test('tracks and groups both route their label clicks through it',()=>{
  assert.match(app,/title\.onclick=e=>trackEmojiClick\(e,\(\)=>selectTrack\(i\),\(\)=>colorButton\.onclick\(e\)\)/);
- assert.match(app,/toggle\.onclick=e=>trackEmojiClick\(e,\(\)=>toggleTrackGroupCollapsed\(id\),\(\)=>openTrackGroupSettings\(id\)\)/);
+ assert.match(app,/toggle\.onclick=e=>trackEmojiClick\(e,\(\)=>focused\?toggleTrackFocus\(key\):toggleTrackGroupCollapsed\(id\),\(\)=>openTrackGroupSettings\(id\)\)/);
 });

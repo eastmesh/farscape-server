@@ -86,6 +86,8 @@ let trackGroups=[],trackGroupAssignments={},collapsedTrackGroups=new Set(),lastT
 // Optionally, a collapsed group's bar shows its tracks' messages, each in its own track's colour.
 const COLLAPSED_GROUP_MESSAGES_STORAGE='farscape.collapsed-group-messages.v1';
 let showCollapsedGroupMessages=false;
+// A group is selected the way a track is, by tapping its bar or the empty part of its header; selecting a track clears it.
+let selectedTrackGroup=null;
 try{showCollapsedGroupMessages=localStorage.getItem(COLLAPSED_GROUP_MESSAGES_STORAGE)==='on';}catch{}
 function setShowCollapsedGroupMessages(on){
   showCollapsedGroupMessages=!!on;
@@ -258,24 +260,60 @@ const utf8Length = text => new TextEncoder().encode(String(text ?? '')).length;
 function messageByteLimit(destination) { const kind=trackKind(destination); return kind==='room' ? byteLimits.room : kind==='channel' ? byteLimits.channel : byteLimits.dm; }
 // What is sent is the trimmed text, so that is what counts toward the limit.
 function messageBytes(destination,text) { const used=utf8Length(String(text ?? '').trim()), limit=messageByteLimit(destination); return {used,limit,left:limit-used,over:used>limit}; }
-// Stop text at the destination's byte limit. Whatever overflows is cut from just before the caret, i.e. the end of
-// what was typed or pasted, so text already written after it survives. IME composition is limited once it ends.
-function limitMessageInput(input,destination) {
+// A compose box is green while there is room, and red as its text nears the next split point: the last 15% (at least
+// 20 bytes) of the part being typed. Once a part is full the text carries on in a new part, and the box is green
+// again until that one nears its end too.
+function messageLengthState(destination,text){
   const limit=messageByteLimit(destination);
-  if(utf8Length(input.value.trim())<=limit) return false;
-  const end=input.selectionEnd ?? input.value.length,chars=Array.from(input.value.slice(0,end));let after=input.value.slice(end);
-  // Longest prefix of `list` that still fits; trimmed length only grows with the prefix, so binary search
-  // (removing one character at a time froze the page for seconds on a large paste).
-  const keep=(list,fits)=>{let lo=0,hi=list.length;while(lo<hi){const mid=(lo+hi+1)>>1;if(fits(list.slice(0,mid).join('')))lo=mid;else hi=mid-1;}return list.slice(0,lo).join('');};
-  const kept=keep(chars,head=>utf8Length((head+after).trim())<=limit);
-  if(utf8Length((kept+after).trim())>limit)after=keep(Array.from(after),tail=>utf8Length((kept+tail).trim())<=limit);
-  input.value=kept+after;
-  try{input.setSelectionRange(kept.length,kept.length);}catch{}
-  return true;
+  if(!(limit>0))return ''; // no limit known (demo mode, or before the radio reports one)
+  const parts=splitMessage(text,limit),last=parts.length?utf8Length(parts[parts.length-1]):0;
+  return last>=limit-Math.max(20,Math.round(limit*.15))?'near':'room';
 }
-function limitMessageInputOn(input,destination) {
-  const apply=e=>{if(e?.isComposing) return;if(limitMessageInput(input,destination())) input.dispatchEvent(new Event('input',{bubbles:true}));};
-  input.addEventListener('input',apply);input.addEventListener('compositionend',apply);
+function markMessageLength(box,destination,text){
+  const state=messageLengthState(destination,text);
+  if(state)box.dataset.length=state;else delete box.dataset.length;
+}
+// A message longer than the destination's byte limit is sent as several messages, in order. Each part breaks after
+// the last space or line break that fits (a word too long for one part is cut between characters), and is trimmed.
+const charBytes=ch=>{const code=ch.codePointAt(0);return code<0x80?1:code<0x800?2:code<0x10000?3:4;};
+function splitMessage(text,limit){
+  const chars=Array.from(String(text ?? '').trim()),parts=[];
+  if(!chars.length || !(limit>=4)) return chars.length && utf8Length(chars.join(''))<=limit ? [chars.join('')] : [];
+  let from=0;
+  while(from<chars.length){
+    let to=from,bytes=0;
+    while(to<chars.length && bytes+charBytes(chars[to])<=limit) bytes+=charBytes(chars[to++]);
+    if(to<chars.length){
+      let space=to;while(space>from && !/\s/.test(chars[space])) space--;
+      if(space>from && space-from>=(to-from)/2) to=space;
+    }
+    const part=chars.slice(from,to).join('').trim();if(part) parts.push(part);
+    from=to;while(from<chars.length && /\s/.test(chars[from])) from++;
+  }
+  return parts;
+}
+// Send `text` to `destination`, split to fit the radio's limit. If a part fails, the error says what was not sent.
+// A long message goes out as several, five seconds apart, so the mesh carries each before the next.
+const SPLIT_PART_GAP_MS=5000;
+const splitPartGap=()=>new Promise(resolve=>setTimeout(resolve,SPLIT_PART_GAP_MS));
+// `onPart(part,total)` is told before each part goes out, and with part>total once all have.
+async function sendMessageParts(destination,text,onPart) {
+  const parts=splitMessage(text,messageByteLimit(destination));
+  for(let i=0;i<parts.length;i++){
+    try{if(i)await splitPartGap();if(onPart)onPart(i+1,parts.length);await action('send',{destination,text:parts[i]});}
+    catch(err){if(i)err.unsent=parts.slice(i).join(' ');if(onPart)onPart(parts.length+1,parts.length);throw err;}
+  }
+  if(onPart)onPart(parts.length+1,parts.length);
+  return parts.length;
+}
+// While a long message goes out in parts (seconds apart), the timeline notice says how far it has got.
+function sendProgress(destination){
+  return (part,total)=>{
+    if(total<2)return;
+    const notice=$('timelineNotice');
+    if(part<=total){notice.textContent=`Sending part ${part} of ${total} to ${title(destination)||'this conversation'}…`;notice.hidden=false;}
+    else if(notice.textContent.startsWith('Sending part '))notice.hidden=true;
+  };
 }
 const appearanceThemes=['modern','original','logic','logic-vivid','mixer','studio80','capsule','block','leaf','wire','ticket'];
 const colorSchemes=['standard-dark','standard-light','aurora-dark','aurora-light','field-dark','field-light','amber-dark','amber-light','ember-dark','ember-light','tidepool-dark','tidepool-light','topo-dark','topo-light','paper-dark','paper-light','blueprint-dark','blueprint-light','contrast-dark','contrast-light'];
@@ -299,13 +337,14 @@ function storedAppearance(savedTheme,savedScheme,legacyChoice) {
   return {theme:appearanceThemes.includes(savedTheme)||customAppearance(savedTheme)?savedTheme:legacy.theme,scheme:colorSchemes.includes(savedScheme)||customAppearance(savedScheme)?savedScheme:legacy.scheme};
 }
 let themeStyle='leaf', colorScheme='field-dark';
-let showBottomComposer=true, singleClickEnabled=true, doubleClickEnabled=true, zoomArrowsEnabled=true, messageStacking='individual', showTrackHeightButtons=false;
+let showBottomComposer=true, tooltipsEnabled=true, messageGestures='standard', trackClickAction='select', zoomArrowsEnabled=true, messageStacking='individual', showTrackHeightButtons=false;
 try {
   showBottomComposer=localStorage.getItem('showBottomComposer')!=='off';
   showTrackHeightButtons=localStorage.getItem('showTrackHeightButtons')==='on';
   messageStacking=localStorage.getItem('messageStacking')==='grouped'?'grouped':'individual';
-  singleClickEnabled=localStorage.getItem('singleClickEnabled')!=='off';
-  doubleClickEnabled=localStorage.getItem('doubleClickEnabled')!=='off';
+  messageGestures=localStorage.getItem('messageGestures')==='swap'?'swap':'standard';
+  tooltipsEnabled=localStorage.getItem('tooltipsEnabled')!=='off';
+  trackClickAction=localStorage.getItem('trackClickAction')==='compose'?'compose':'select';
   zoomArrowsEnabled=localStorage.getItem('zoomArrowsEnabled')!=='off';
   hideChannelNamesMobile=localStorage.getItem('hideChannelNamesMobile')==='on';
 } catch {}
@@ -330,13 +369,23 @@ try { const saved=localStorage.getItem(CLOCK_COLOR_STORAGE); if(/^#[0-9a-f]{6}$/
 function applyPlaybackClockColor(){const output=$('playheadTimeDisplay');if(!output)return;if(playbackClockColor){output.dataset.clockColor='custom';output.style.setProperty('--clock-ink',playbackClockColor);}else{delete output.dataset.clockColor;output.style.removeProperty('--clock-ink');}}
 let playbackClockStyle='classic';
 try { const saved=localStorage.getItem('meshcore.timeline.clock-style.v1'); if(playbackClockStyles.includes(saved)) playbackClockStyle=saved; } catch {}
+// toLocaleTimeString and toLocaleString build a new formatter on every call (about 40 µs); the ruler and the playhead
+// clock redraw many times a second while playing or panning, so keep one formatter per set of options. TIME_FIELDS are
+// the fields toLocaleTimeString adds when given none.
+const dateFormats=new Map(), TIME_FIELDS={hour:'numeric',minute:'numeric',second:'numeric'};
+function formatDate(date,options) {
+  const key=JSON.stringify(options);
+  let format=dateFormats.get(key);
+  if(!format){format=new Intl.DateTimeFormat([],options);dateFormats.set(key,format);}
+  return format.format(date);
+}
 function playheadClockText(t) {
   const options={hour:'2-digit',minute:'2-digit',hour12:timeFormat==='12'};
   if(clockLayout!=='minutes') options.second='2-digit';
   if(clockLayout==='milliseconds') options.fractionalSecondDigits=3;
   if(!live) options.timeZone='UTC';
   const date=live?new Date(t*1000):new Date(Date.UTC(2000,0,1,14,0,0)+t*1000);
-  return date.toLocaleTimeString([],options);
+  return formatDate(date,options);
 }
 function renderPlayheadTime(output,text,milliseconds) {
   const match=milliseconds && text.match(/\p{Number}{3}(?=\D|$)/u);
@@ -398,7 +447,7 @@ function renderStyledPlayhead(output,text,milliseconds) {
     } else { node.textContent=ch; node.classList.toggle('clock-digit',digit); }
   });
 }
-const clock = t => live ? new Date(t*1000).toLocaleTimeString([], {hour12:timeFormat==='12'}) : new Date(Date.UTC(2000,0,1,14,0,Math.round(t))).toLocaleTimeString([], {hour12:timeFormat==='12',timeZone:'UTC'});
+const clock = t => live ? formatDate(new Date(t*1000), {...TIME_FIELDS,hour12:timeFormat==='12'}) : formatDate(new Date(Date.UTC(2000,0,1,14,0,Math.round(t))), {...TIME_FIELDS,hour12:timeFormat==='12',timeZone:'UTC'});
 function updateSystemClock() {
   const now=new Date();
   $('systemClock').dateTime=now.toISOString();
@@ -406,7 +455,7 @@ function updateSystemClock() {
 }
 updateSystemClock();
 setInterval(updateSystemClock,1000);
-const tickLabel = (t,now=false) => now ? 'NOW' : span>=86400 && live ? new Date(t*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : clock(t);
+const tickLabel = (t,now=false) => now ? 'NOW' : span>=86400 && live ? formatDate(new Date(t*1000), {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : clock(t);
 function zoomLabel(seconds) {
   if(seconds>=86400) return `${Math.round(seconds/3600)}h`;
   if(seconds>=3600){const hours=seconds/3600;return `${Number.isInteger(hours)?hours:hours.toFixed(1)}h`;}
@@ -567,6 +616,28 @@ function setGlobalTrackHeight(lines){
   try{localStorage.setItem(TRACK_HEIGHT_LINES_STORAGE,String(trackHeightLines));localStorage.setItem(TRACK_HEIGHT_OVERRIDES_STORAGE,'{}');}catch{}
   syncTrackHeightSlider();timeline();
 }
+// Keyboard height steps (Settings → Shortcuts), one line at a time between 1 and the slider's 40.
+const MAX_TRACK_STEP_LINES=40;
+const stepTrackHeight=(lines,delta)=>Math.min(MAX_TRACK_STEP_LINES,Math.max(1,normalizeTrackHeight(lines)+delta));
+// Every track and group bar taller or shorter by one line, keeping the differences between them.
+function changeAllTrackHeights(delta){
+  trackHeightLines=stepTrackHeight(trackHeightLines,delta);
+  for(const key of Object.keys(trackHeightOverrides)){const next=stepTrackHeight(trackHeightOverrides[key],delta);if(next===trackHeightLines)delete trackHeightOverrides[key];else trackHeightOverrides[key]=next;}
+  let groupsChanged=false;
+  for(const g of trackGroups)if(g.heightLines!==null){const next=stepTrackHeight(g.heightLines,delta);g.heightLines=next===trackHeightLines?null:next;groupsChanged=true;}
+  if(groupsChanged)persistTrackGroups();
+  try{localStorage.setItem(TRACK_HEIGHT_LINES_STORAGE,String(trackHeightLines));}catch{}
+  persistTrackHeights();syncTrackHeightSlider();timeline();
+}
+// The selected track (the one a click on the timeline chose, which the composer sends to) taller or shorter.
+function changeSelectedTrackHeight(delta){
+  const group=selectedTrackGroup&&trackGroupById(selectedTrackGroup);
+  if(group){setTrackGroupHeight(group.id,stepTrackHeight(trackGroupHeightLines(group),delta));return true;}
+  if(!Number.isInteger(activeChannel)||!title(activeChannel))return false;
+  const kind=trackKind(activeChannel);
+  setTrackHeight(kind,activeChannel,stepTrackHeight(getTrackHeightLines(kind,activeChannel),delta));
+  return true;
+}
 function resetAllTrackHeights(){
   trackHeightLines=1;trackHeightOverrides=resetTrackHeightOverrides();
   try{localStorage.setItem(TRACK_HEIGHT_LINES_STORAGE,'1');localStorage.setItem(TRACK_HEIGHT_OVERRIDES_STORAGE,'{}');}catch{}
@@ -601,8 +672,27 @@ function showAllTracks() {
 
 const title = id => contacts.get(id)?.name || channels[id];
 const channel = () => activeChannel;
+// The chat last opened is reopened after a refresh. Conversation ids are numbered afresh each time the service
+// starts, so it is found again by its preference id when it has one, and by its number only when it has none.
+const LAST_CHAT_KEY='farscape.last-chat.v1';
+let lastChatPending=true;
+function rememberLastChat(storage,id,preferenceId){try{storage.setItem(LAST_CHAT_KEY,JSON.stringify(preferenceId?{id,preferenceId}:{id}));}catch{}}
+// The id to reopen, or null while the saved chat is not (yet) listed.
+function savedLastChat(storage,preferenceIds,exists){
+  let saved;try{saved=JSON.parse(storage.getItem(LAST_CHAT_KEY)||'null');}catch{return null;}
+  if(!saved||typeof saved!=='object')return null;
+  if(typeof saved.preferenceId==='string'){for(const map of preferenceIds)for(const [id,pref] of map)if(pref===saved.preferenceId&&exists(id))return id;return null;}
+  return Number.isInteger(saved.id)&&exists(saved.id)?saved.id:null;
+}
+function restoreLastChat(){
+  if(!lastChatPending)return;
+  const id=savedLastChat(localStorage,[channelPreferenceIds,contactPreferenceIds],id=>!!title(id));
+  if(id!==null){activeChannel=id;lastChatPending=false;}
+}
 function openConversation(id) {
   activeChannel=id;
+  lastChatPending=false;
+  if(live)rememberLastChat(localStorage,id,channelPreferenceIds.get(id)||contactPreferenceIds.get(id)||null);
 
   $('roomPassword').value='';
   $('roomStatus').textContent='';
@@ -634,6 +724,7 @@ function sidebar() {
       b.dataset.kind=entry.kind;b.dataset.destination=String(entry.id);b.dataset.pickerGroup=kind;
       if(focusedResult && focusedResult.pickerGroup===kind && focusedResult.kind===entry.kind && focusedResult.destination===String(entry.id)) replacement=b;
       b.setAttribute('aria-pressed',String(entry.id===activeChannel));
+      const unread=chatUnreadCount(entry.id);if(unread){const badge=element('span',String(unread),'unread-count');badge.setAttribute('aria-label',`${unread} unread`);b.append(' ',badge);}
       b.onclick=()=>{ openConversation(entry.id); if($('chatPickerDialog').open) $('chatPickerDialog').close(); };children.push(b);
     }
   }
@@ -651,7 +742,13 @@ function sidebar() {
 function dmDelivery(status) {
   return status === 'Failed' ? 'Failed' : '';
 }
+// Everything a bubble's content shows. A bubble kept between redraws is filled again only when this changes.
+function timelineClipContentKey(clip,message) {
+  const messages=clip.visibleMessages||clip.messages||[message];
+  return [messages.length,message[7]===true?dmDelivery(message[5]):'',(clip.messages||[message]).some(isFavoriteMessage)?favoriteEmoji:'',message[2]??'',message[3]??''].join('\u0000');
+}
 function renderTimelineClipContent(clip,message) {
+  clip.contentKey=timelineClipContentKey(clip,message);
   const status=message[7]===true ? dmDelivery(message[5]) : '';
   // Incoming direct messages carry no author name: show the text alone rather than an empty sender chip.
   const name=String(message[2] ?? '');
@@ -665,8 +762,29 @@ function renderTimelineClipContent(clip,message) {
   else clip.removeAttribute('aria-label');
   clip.renderedMessage=message;clip.dataset.visibleCount=String(count);
 }
+// A MeshCore business card: meshcore:// and the hex of a contact's signed advert packet, as the MeshCore app's Share
+// contact and meshcore-cli's export_contact give. Read for its key, name and type; the server reads it again itself.
+function parseContactCard(text) {
+  try {
+    const match=/^meshcore:\/\/([0-9a-f]+)$/i.exec(String(text??'').trim());
+    if(!match || match[1].length%2 || match[1].length>512) return null;
+    const b=match[1].match(/../g).map(h=>parseInt(h,16));let i=0;
+    const header=b[i++];if(((header>>2)&15)!==4) return null;
+    if((header&3)===0 || (header&3)===3) i+=4;
+    const path=b[i++];if(path===undefined) return null;i+=(path&63)*((path>>6)+1);
+    if(b.length<i+32+4+64+2) return null;
+    const keyBytes=b.slice(i,i+32);i+=32+4+64;
+    const flags=b[i++];if(flags&0x10)i+=8;if(flags&0x20)i+=2;if(flags&0x40)i+=2;
+    if(!(flags&0x80) || i>=b.length) return null;
+    const name=new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(b.slice(i))).replace(/\0+$/,'').trim();
+    if(!name || new TextEncoder().encode(name).length>31 || /[\u0000-\u001f\u007f-\u009f]/.test(name) || keyBytes.every(x=>x===0)) return null;
+    return {key:keyBytes.map(x=>x.toString(16).padStart(2,'0')).join(''),name,typeCode:flags&15};
+  } catch { return null; }
+}
 function parseMeshcoreInvite(invite) {
   try {
+    const card=parseContactCard(invite);
+    if(card) return {name:card.name,type:`Contact card (type ${card.typeCode})`,contact:true};
     if(invite.length>2048 || /%(?![0-9a-fA-F]{2})/.test(invite)) return null;
     const match=/^meshcore:\/\/(channel|contact)\/add\?([^#]+)$/.exec(invite);
     if(!match) return null;
@@ -676,13 +794,18 @@ function parseMeshcoreInvite(invite) {
     const name=params.get('name');
     if(!name.trim() || new TextEncoder().encode(name).length>31 || /[\u0000-\u001f\u007f-\u009f\ufffd]/.test(name)) return null;
     if(match[1]==='channel' ? !/^[a-f\d]{32}$/i.test(params.get('secret')) : !/^[a-f\d]{64}$/i.test(params.get('public_key')) || !/^[1-4]$/.test(params.get('type'))) return null;
-    return {name,type:match[1]==='channel'?'Channel':`Contact (type ${params.get('type')})`};
+    return {name,type:match[1]==='channel'?'Channel':`Contact (type ${params.get('type')})`,contact:match[1]==='contact'};
   } catch { return null; }
 }
-// Accepts a bare 64-hex public key (spaces and colons ignored) or a meshcore://contact/add link.
+// Accepts a bare 64-hex public key (spaces and colons ignored), a meshcore://contact/add link or a business card.
 function parseContactKeyInput(text) {
   text=String(text??'').trim();
   if(/^meshcore:\/\//i.test(text)) {
+    const card=parseContactCard(text);
+    if(card) {
+      if(card.typeCode!==1 && card.typeCode!==3) return {link:true,error:'Only companion and room server contacts can be added here.'};
+      return {link:true,card:text,key:card.key,name:card.name,type:card.typeCode===3?'room':'dm'};
+    }
     if(!text.startsWith('meshcore://contact/add?') || !parseMeshcoreInvite(text)) return {link:true,error:'That is not a valid MeshCore contact link.'};
     const params=new URLSearchParams(text.slice(text.indexOf('?')+1)), type=params.get('type');
     if(type!=='1' && type!=='3') return {link:true,error:'Only companion and room server contacts can be added here.'};
@@ -698,43 +821,171 @@ function contactNameError(name) {
   if(/[\u0000-\u001f\u007f-\u009f]/.test(name)) return 'Contact names cannot contain control characters.';
   return '';
 }
+// Message text with its links made live: web links open in a new tab, and MeshCore invitations and contact cards open
+// a dialog to review them. Taps and double-clicks on a link do not reach the message under it.
+const MESSAGE_LINK_PATTERN=/meshcore:\/\/(?:(?:channel|contact)\/add\?[^\s<>"']+|[0-9a-f]{200,512}(?![0-9a-z]))|https?:\/\/[^\s<>"']+/gi;
+// A link ends before closing punctuation, keeping a closing bracket that has its opening one inside the link.
+function trimMessageLink(link) {
+  for(;;) {
+    const last=link.slice(-1),open={')':'(',']':'[','}':'{'}[last];
+    if(/[.,;:!?'"]/.test(last) || (open && link.split(open).length<=link.split(last).length-1)) link=link.slice(0,-1);
+    else return link;
+  }
+}
+function webLinkHref(link) {
+  try { const url=new URL(link); return url.protocol==='http:'||url.protocol==='https:'?url.href:null; } catch { return null; }
+}
+function guardMessageLink(el) {
+  el.addEventListener('dblclick',e=>e.stopPropagation());
+  el.addEventListener('pointerdown',e=>e.stopPropagation());
+  el.addEventListener('click',e=>e.stopPropagation());
+}
 function renderInviteText(target,text) {
   text=String(text??'');target.replaceChildren();
-  const pattern=/meshcore:\/\/(?:channel|contact)\/add\?[^\s<>"']+/g;let last=0,match;
+  const pattern=new RegExp(MESSAGE_LINK_PATTERN.source,'gi');let last=0,match;
   while((match=pattern.exec(text))) {
-    // A link ends in a hex digit or its type, so closing brackets and sentence punctuation are not part of it.
-    const invite=match[0].replace(/[.,;:!?)\]}]+$/,''),parsed=parseMeshcoreInvite(invite);if(!parsed || (match.index>0 && !/[\s(\[{]/.test(text[match.index-1])))continue;
-    pattern.lastIndex=match.index+invite.length;
+    if(match.index>0 && !/[\s(\[{<'"]/.test(text[match.index-1])) continue;
+    const link=trimMessageLink(match[0]);
+    if(/^https?:/i.test(link)) {
+      const href=webLinkHref(link);if(!href) continue;
+      pattern.lastIndex=match.index+link.length;
+      target.append(document.createTextNode(text.slice(last,match.index)));
+      const a=document.createElement('a');a.className='message-link';a.href=href;a.target='_blank';a.rel='noopener noreferrer';a.textContent=link;
+      guardMessageLink(a);target.append(a);last=pattern.lastIndex;continue;
+    }
+    const parsed=parseMeshcoreInvite(link);if(!parsed) continue;
+    pattern.lastIndex=match.index+link.length;
     target.append(document.createTextNode(text.slice(last,match.index)));
-    const button=document.createElement('button');button.type='button';button.className='meshcore-invite-link';button.textContent=invite;
-    button.addEventListener('dblclick',e=>e.stopPropagation());
-    button.addEventListener('pointerdown',e=>e.stopPropagation());
-    button.addEventListener('click',e=>{e.stopPropagation();$('inviteName').textContent=parsed.name;$('inviteType').textContent=parsed.type;$('inviteOpen').setAttribute('href',invite);$('inviteDialog').showModal();$('inviteCancel').focus();});
+    const button=document.createElement('button');button.type='button';button.className='meshcore-invite-link';button.textContent=link;
+    guardMessageLink(button);
+    button.addEventListener('click',()=>openInviteDialog(link,parsed));
     target.append(button);last=pattern.lastIndex;
   }
   target.append(document.createTextNode(text.slice(last)));
 }
+let inviteDialogLink='';
+function openInviteDialog(invite,parsed) {
+  $('inviteName').textContent=parsed.name;$('inviteType').textContent=parsed.type;$('inviteOpen').setAttribute('href',invite);
+  $('inviteAdd').hidden=!parsed.contact;inviteDialogLink=invite;
+  $('inviteDialog').showModal();$('inviteCancel').focus();
+}
+// Adding a contact from an invitation fills in the Add contact form, where it is reviewed and sent to the radio.
+$('inviteAdd').onclick=()=>{
+  const invite=inviteDialogLink;$('inviteDialog').close();
+  $('timelineNewChat').onclick();
+  $('addContactKey').value=invite;$('addContactKey').oninput();$('addContactSubmit').focus();
+};
 $('inviteCancel').onclick=()=>$('inviteDialog').close();
-$('inviteDialog').addEventListener('close',()=>$('inviteOpen').removeAttribute('href'));
+$('inviteDialog').addEventListener('close',()=>{$('inviteOpen').removeAttribute('href');inviteDialogLink='';});
 // END MESHCORE INVITES
+// Each chat keeps its scroll position and the newest message read in it, across refreshes. A chat is keyed by its
+// preference id where it has one, since conversation numbers change when the service restarts.
+const CHAT_POSITIONS_KEY='farscape.chat-positions.v1';
+function loadChatPositions(storage){try{const saved=JSON.parse(storage.getItem(CHAT_POSITIONS_KEY)||'{}');return saved&&typeof saved==='object'&&!Array.isArray(saved)?saved:{};}catch{return {};}}
+let chatPositions=loadChatPositions(localStorage),chatPositionsTimer=0;
+function persistChatPositions(){clearTimeout(chatPositionsTimer);chatPositionsTimer=setTimeout(()=>{try{localStorage.setItem(CHAT_POSITIONS_KEY,JSON.stringify(chatPositions));}catch{}},250);}
+function chatPositionKey(id){const pref=channelPreferenceIds.get(id)||contactPreferenceIds.get(id);return pref?`pref:${pref}`:`id:${id}`;}
+function chatRecord(id){const record=chatPositions[chatPositionKey(id)];return record&&typeof record==='object'?record:null;}
+function isOutgoingMessage(m){return !!(m[7] ?? (!live && m[2]==='You'));}
+// The index of the first message received after the read mark ({key,time}), or -1. A mark whose message is gone
+// falls back to its time.
+function firstUnreadIndex(messages,read,keyOf,outgoing){
+  if(!read||typeof read!=='object')return -1;
+  const at=typeof read.key==='string'?messages.findIndex(m=>keyOf(m)===read.key):-1;
+  if(at<0&&!Number.isFinite(read.time))return -1;
+  for(let i=at<0?0:at+1;i<messages.length;i++) if((at>=0||messages[i][1]>read.time)&&!outgoing(messages[i])) return i;
+  return -1;
+}
+function unreadFrom(messages,index,outgoing){let count=0;if(index>=0)for(let i=index;i<messages.length;i++)if(!outgoing(messages[i]))count++;return count;}
+function chatUnreadCount(id){const messages=trackMessages(id);return unreadFrom(messages,firstUnreadIndex(messages,chatRecord(id)?.read,stableMessageKey,isOutgoingMessage),isOutgoingMessage);}
+// Moves a chat's read mark forward to a message, never back.
+function markChatRead(id,message){
+  if(!message)return;
+  const messages=trackMessages(id),key=chatPositionKey(id),record=chatPositions[key]&&typeof chatPositions[key]==='object'?chatPositions[key]:(chatPositions[key]={});
+  const index=messages.indexOf(message),current=record.read?messages.findIndex(m=>stableMessageKey(m)===record.read.key):-1;
+  if(record.read&&(current>=0?index<=current:message[1]<=record.read.time))return;
+  record.read={key:stableMessageKey(message),time:message[1]};persistChatPositions();
+}
+// A conversation seen for the first time starts with everything read, so only messages that arrive later are unread.
+function initialiseChatReadMarks(){
+  if(!live)return;
+  for(const entry of destinationEntries()){const messages=trackMessages(entry.id);if(messages.length&&!chatRecord(entry.id)?.read)markChatRead(entry.id,messages[messages.length-1]);}
+}
+let chatShown=null,chatDividerKey=null;
+// Where the log is scrolled: at the bottom, or the first message in view and how far its top is from the log's top.
+function chatScrollPosition(log){
+  if(!log.clientHeight)return null;
+  if(log.scrollHeight-log.scrollTop-log.clientHeight<=4)return {bottom:true};
+  const top=log.getBoundingClientRect().top;
+  for(const item of log.querySelectorAll('article')){const box=item.getBoundingClientRect();if(box.bottom>top)return {bottom:false,anchor:item.dataset.key,offset:Math.round(box.top-top)};}
+  return {bottom:true};
+}
+function saveChatScroll(id){
+  const position=chatScrollPosition($('messages'));if(!position)return;
+  const key=chatPositionKey(id),record=chatPositions[key]&&typeof chatPositions[key]==='object'?chatPositions[key]:(chatPositions[key]={});
+  if(JSON.stringify(record.scroll)!==JSON.stringify(position)){record.scroll=position;persistChatPositions();}
+}
+// Messages count as read once they have been on screen in the chat view.
+function markVisibleChatRead(id){
+  if(mode!=='chat'||document.visibilityState==='hidden')return;
+  const log=$('messages'),bottom=log.getBoundingClientRect().bottom;let last=null;
+  for(const item of log.querySelectorAll('article'))if(item.getBoundingClientRect().top<bottom-8)last=item;else break;
+  if(last?.message)markChatRead(id,last.message);
+}
+function restoreChatScroll(log,position,divider){
+  if(divider&&(!position||position.bottom)){log.scrollTop+=divider.getBoundingClientRect().top-log.getBoundingClientRect().top-8;return;}
+  const anchor=position&&!position.bottom?[...log.querySelectorAll('article')].find(item=>item.dataset.key===position.anchor):null;
+  if(anchor)log.scrollTop+=anchor.getBoundingClientRect().top-log.getBoundingClientRect().top-position.offset;
+  else log.scrollTop=log.scrollHeight;
+}
 function chat() {
   sidebar();
-  $('chatTitle').textContent = title(channel()) || 'No conversation';
-  $('messages').replaceChildren(...data.filter(m => m[0] === channel()).map(m => {
-    const outgoing = m[7] ?? (!live && m[2] === 'You');
+  const id=channel(),log=$('messages'),same=chatShown===id;
+  if(same)saveChatScroll(id);
+  $('chatTitle').textContent = title(id) || 'No conversation';
+  const messages=trackMessages(id),record=chatRecord(id);
+  if(!same)chatDividerKey=null;
+  // The divider marks where unread messages began when the chat was opened, and stays there while it is open.
+  // One is added later only for messages that arrive while the reader is scrolled up.
+  if(chatDividerKey===null&&!(same&&record?.scroll?.bottom)){const index=firstUnreadIndex(messages,record?.read,stableMessageKey,isOutgoingMessage);if(index>=0)chatDividerKey=stableMessageKey(messages[index]);}
+  let divider=null;
+  const items=[];
+  messages.forEach((m,index) => {
+    const outgoing = isOutgoingMessage(m);
+    const key=stableMessageKey(m);
+    if(key===chatDividerKey&&!divider){const count=unreadFrom(messages,index,isOutgoingMessage);divider=element('div',count?`${count} unread message${count===1?'':'s'}`:'Unread messages','unread-divider');divider.setAttribute('role','separator');items.push(divider);}
     const item = element('article', '', outgoing ? 'outgoing' : '');
+    item.dataset.key=key;item.message=m;
     const authorLine=element('strong',m[2]);if(isFavoriteMessage(m))authorLine.append(document.createTextNode(` ${favoriteEmoji}`));
     const body=element('p','');renderInviteText(body,m[3]);
     item.append(authorLine,element('time',` · ${clock(m[1])}`),body);
     if (outgoing) {
       const label = dmDelivery(m[5]);
-      if (label) item.append(element('small',label,'dm-delivery failed'));
+      if (label) {
+        const note=element('small',label,'dm-delivery failed');
+        if (canRetryMessage(m)) { const retry=element('button','Retry','message-retry');retry.type='button';retry.title='Send this message again';retry.onclick=()=>retryMessage(m,retry);note.append(' ',retry); }
+        item.append(note);
+      }
     }
-    return item;
-  }));
+    items.push(item);
+  });
+  log.replaceChildren(...items);
+  chatShown=id;
   syncComposer();
-  $('messages').scrollTop = $('messages').scrollHeight;
+  restoreChatScroll(log,chatRecord(id)?.scroll,same?null:divider);
+  saveChatScroll(id);
+  markVisibleChatRead(id);
 }
+let chatScrollQueued=false;
+$('messages').addEventListener('scroll',()=>{
+  if(chatScrollQueued||chatShown===null)return;
+  chatScrollQueued=true;
+  requestAnimationFrame(()=>{chatScrollQueued=false;if(chatShown===null)return;saveChatScroll(chatShown);markVisibleChatRead(chatShown);});
+},{passive:true});
+document.addEventListener('visibilitychange',()=>{if(chatShown!==null)markVisibleChatRead(chatShown);});
+addEventListener('pagehide',()=>{if(chatShown!==null)saveChatScroll(chatShown);clearTimeout(chatPositionsTimer);try{localStorage.setItem(CHAT_POSITIONS_KEY,JSON.stringify(chatPositions));}catch{}});
+// A companion the radio dropped from its contact list keeps its conversation but cannot be sent to until added again.
+const OFF_RADIO_HINT='Not on the radio’s contact list: add it again from Contacts to send.';
 function syncComposer() {
   const c=contacts.get(channel()), room=c?.kind==='room';
   document.documentElement.style.setProperty('--active-track-color',trackColor(c?.kind||'channel',channel()));
@@ -748,14 +999,17 @@ function syncComposer() {
   $('destination').textContent = title(channel()) || 'No conversation';
   const draftValue=drafts[channel()] || '';
   if($('draft').value!==draftValue) $('draft').value=draftValue;
-  if(live && limitMessageInput($('draft'),channel())) drafts[channel()]=$('draft').value;
-  $('draft').disabled = $('composer').querySelector('button').disabled = live && !(radioReady && title(channel()) && (c?.kind!=='room' || c.joined));
+  markMessageLength($('draft'),channel(),draftValue);
+  $('draft').disabled = $('composer').querySelector('button').disabled = live && !(radioReady && title(channel()) && c?.onRadio!==false && (c?.kind!=='room' || c.joined));
+  if(live) $('draft').placeholder = c?.onRadio===false ? OFF_RADIO_HINT : 'Type a message…';
   syncMessageZoomReplyHint();
   syncByteNotice();
 }
 function selectTrack(i, redraw=true) {
   if (activeChannel !== i) $('roomPassword').value='';
+  selectedTrackGroup=null;
   activeChannel = i;
+  lastChatPending=false;
   $('timelineNotice').hidden=true;
   if(followLive){const newest=newestTime(i);if(Number.isFinite(newest))start=newest-span*.82;}
   syncComposer();
@@ -783,7 +1037,11 @@ function trackMessages(id) {
 function timelineRowMessages(row) {
   if(!row.trackIds) return trackMessages(row.i);
   if(row.trackIds.length===1) return trackMessages(row.trackIds[0]);
-  return row.trackIds.flatMap(id=>trackMessages(id)).sort(compareMessages);
+  // A group bar's merged list is kept on its row until the index is rebuilt: a redraw reads it several times, and a
+  // pan reads it again each time a bar crosses a layout boundary.
+  trackMessages(row.trackIds[0]);
+  if(row.mergedIndex!==trackMessageIndex) {row.mergedMessages=row.trackIds.flatMap(id=>trackMessages(id)).sort(compareMessages);row.mergedIndex=trackMessageIndex;}
+  return row.mergedMessages;
 }
 function newestTime(id) {
   let time=-Infinity;
@@ -832,13 +1090,26 @@ function zoom(next, fraction = .5, anchorOverride = null) {
   } else start += (span - next) * fraction;
   span = next;
 }
-function messagesForActiveTrack() {
-  return trackMessages(channel());
+// A selected group stands in for the selected track while its bar shows its tracks' messages (a collapsed group with
+// "Show messages in collapsed group bars" on, or a focused group): previous and next step through all of them.
+function selectedGroupTrackKeys() {
+  if(!selectedTrackGroup) return null;
+  for(const row of $('board').querySelectorAll('.row.group-message-row[data-group-keys]'))
+    if(row.dataset.trackGroupRow===selectedTrackGroup) return new Set(row.dataset.groupKeys.split(' '));
+  return null;
 }
-// Previous/next message stay in the selected track and skip messages in every other track.
+function inActiveTrack(message,keys=selectedGroupTrackKeys()) {
+  return keys ? keys.has(trackKey(trackKind(message[0]),message[0])) : message[0]===channel();
+}
+function messagesForActiveTrack() {
+  const keys=selectedGroupTrackKeys();
+  if(!keys) return trackMessages(channel());
+  return [...keys].flatMap(key=>trackMessages(Number(key.slice(key.indexOf(':')+1)))).filter(m=>inActiveTrack(m,keys)).sort(compareMessages);
+}
+// Previous/next message stay in the selected track (or group) and skip messages in every other track.
 function playbackQueueTrackIndex(direction) {
-  const id=channel();
-  for(let i=playbackIndex+direction;i>=0 && i<playbackQueue.length;i+=direction) if(playbackQueue[i][0]===id) return i;
+  const keys=selectedGroupTrackKeys();
+  for(let i=playbackIndex+direction;i>=0 && i<playbackQueue.length;i+=direction) if(inActiveTrack(playbackQueue[i],keys)) return i;
   return -1;
 }
 function activeTrackJumpTarget(messages,direction,{selected,reference}) {
@@ -851,7 +1122,7 @@ function activeTrackJumpTarget(messages,direction,{selected,reference}) {
   return messages.findLast(m=>m[1]<reference)||null;
 }
 function activeTrackJumpMessage(direction) {
-  const ownSelection=selected && selected[0]===channel() ? selected : null;
+  const ownSelection=selected && inActiveTrack(selected) ? selected : null;
   const reference=selected ? selected[1] : Number.isFinite(playheadTime) ? playheadTime : visibleTimeMidpoint();
   return activeTrackJumpTarget(messagesForActiveTrack(),direction,{selected:ownSelection,reference});
 }
@@ -875,6 +1146,12 @@ function jumpMessage(direction) {
   if(playbackRunning) pausePlayback();
   moveCueToMessage(target);playbackQueue=[];playbackIndex=-1;
   inspect([target],target);syncPlaybackControls();
+}
+function selectTrackGroup(id) {
+  selectedTrackGroup=id;
+  for(const row of $('board').querySelectorAll('.row[data-track-key],.row[data-track-group-row]'))row.classList.toggle('active',row.dataset.trackGroupRow===id);
+  for(const label of $('board').querySelectorAll('.row[data-track-key] button.name'))label.setAttribute('aria-pressed','false');
+  updateMessageNav();
 }
 function setRulerPosition(time) {
   if(playbackRunning) pausePlayback();
@@ -1026,7 +1303,8 @@ function seekPlayback(direction) {
 }
 function inspect(group, message) {
   setFollow(false);
-  selectTrack(group[0][0],false);
+  // A message reached inside the selected group's bar keeps the group selected.
+  if(!inActiveTrack(group[0]) || !selectedGroupTrackKeys()) selectTrack(group[0][0],false);
   const first = group[0][1], last = group.at(-1)[1];
   const target = Math.max(MIN_TIME_SPAN, Math.min(MAX_TIME_SPAN, message ? 90 : (last - first) * 1.4));
   if (span > target) span=target;
@@ -1077,7 +1355,7 @@ function renderRulerTicks(lane,at=start) {
         tick.dataset.tickTime=key;
         if(part) tick.setAttribute('aria-hidden','true');
         lane.append(tick);
-      }else if(!part) tick.textContent=tickLabel(tickTime);
+      }else if(!part){const label=tickLabel(tickTime);if(tick.textContent!==label)tick.textContent=label;}
       existing.delete(key);
     }
   }
@@ -1192,7 +1470,7 @@ function fillTrackGroupLabel(toggle,group,collapsed) {
   const emoji=channelLabelMode==='name'?'':group.emoji;
   if(!emoji){toggle.append(element('span',group.name,'track-group-name'));return;}
   toggle.classList?.add('has-track-emoji');
-  toggle.append(element('span',emoji,'track-emoji'));
+  toggle.append(trackEmojiMark(emoji));
   if(channelLabelMode==='emoji-name')toggle.append(element('span',group.name,'track-group-name'));
 }
 function channelTrackLabel(kind,id,name) {
@@ -1209,17 +1487,58 @@ function channelTrackEmoji(kind,id) {
 function fillChannelTrackLabel(title,kind,id,name) {
   const emoji=channelTrackEmoji(kind,id);
   if(!emoji){title.textContent=name;return;}
-  const mark=element('span',emoji,'track-emoji');
+  const mark=trackEmojiMark(emoji);
   // A class rather than :has(), which older Firefox, Safari and Chrome ignore along with the whole rule.
   title.classList?.add('has-track-emoji');
   title.replaceChildren(mark);
-  if(channelLabelMode==='emoji-name')title.append(` ${name}`);
+  // The name has its own box so the label can centre the emoji with flex layout and still cut a long name short.
+  if(channelLabelMode==='emoji-name')title.append(element('span',name,'track-name'));
+}
+// How far (in em) to move an emoji so its drawn shape, not its line box, is centred. Emoji fonts place their glyphs
+// differently (Apple Color Emoji sits high in its box), so each one is measured once with canvas text metrics. A
+// browser without those metrics leaves the emoji where the font puts it.
+const TRACK_EMOJI_FONT='"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
+const emojiInkShifts=new Map();
+function emojiInkShift(emoji,measure){
+  if(emojiInkShifts.has(emoji))return emojiInkShifts.get(emoji);
+  let shift=0;
+  try{
+    const m=measure(emoji),fontA=m.fontBoundingBoxAscent,fontD=m.fontBoundingBoxDescent,inkA=m.actualBoundingBoxAscent,inkD=m.actualBoundingBoxDescent;
+    if([fontA,fontD,inkA,inkD].every(Number.isFinite)&&inkA+inkD>0){
+      // With line-height:1 the box is 1em tall and the baseline sits (1em + ascent - descent) / 2 below its top.
+      const baseline=(100+fontA-fontD)/2,inkCentre=baseline+(inkD-inkA)/2;
+      shift=(50-inkCentre)/100;
+      if(Math.abs(shift)>.3)shift=0;
+      shift=Math.round(shift*1000)/1000;
+    }
+  }catch{}
+  emojiInkShifts.set(emoji,shift);
+  return shift;
+}
+// Draws the emoji at 100px on its baseline and scans the pixels for where it is drawn: text metrics report the font's
+// box for colour emoji rather than the shape itself.
+let emojiMeasureContext=null;
+function measureEmojiAt100px(emoji){
+  if(!emojiMeasureContext){const canvas=document.createElement('canvas');canvas.width=canvas.height=240;emojiMeasureContext=canvas.getContext('2d',{willReadFrequently:true});}
+  const c=emojiMeasureContext,baseline=160;
+  c.clearRect(0,0,240,240);c.font=`100px ${TRACK_EMOJI_FONT}`;c.textBaseline='alphabetic';c.fillStyle='#000';c.fillText(emoji,20,baseline);
+  const font=c.measureText(emoji),pixels=c.getImageData(0,0,240,240).data;
+  let top=-1,bottom=-1;
+  for(let y=0;y<240;y++){for(let x=0;x<240;x++)if(pixels[(y*240+x)*4+3]>40){if(top<0)top=y;bottom=y;break;}}
+  if(top<0)return {};
+  return {fontBoundingBoxAscent:font.fontBoundingBoxAscent,fontBoundingBoxDescent:font.fontBoundingBoxDescent,actualBoundingBoxAscent:baseline-top,actualBoundingBoxDescent:bottom+1-baseline};
+}
+function trackEmojiMark(emoji){
+  const mark=element('span',emoji,'track-emoji'),shift=emojiInkShift(emoji,measureEmojiAt100px);
+  if(shift)mark.style?.setProperty('--emoji-ink-shift',`${shift}em`);
+  return mark;
 }
 // Auto emoji size: each track emoji fills the height its header leaves free (all of a one-line
 // track's label; the space above the track buttons on taller tracks), then shrinks if it would be
 // wider than the label. In emoji-and-name mode up to half the label width stays for the name.
 function fitAutoTrackEmojis(trackRows) {
-  if(channelEmojiSize!=='auto')return;
+  const auto=channelEmojiSize==='auto';
+  if(!auto&&CHANNEL_EMOJI_SIZES[channelEmojiSize]<=1)return;
   const px=value=>parseFloat(value)||0;
   for(const {lane} of trackRows) {
     const header=lane.previousElementSibling,label=header?.querySelector('.name'),mark=label?.querySelector('.track-emoji');
@@ -1242,6 +1561,8 @@ function fitAutoTrackEmojis(trackRows) {
     if(mark.nextSibling) {const range=document.createRange();range.setStartAfter(mark);range.setEndAfter(label.lastChild);nameWidth=range.getBoundingClientRect().width;}
     const width=contentWidth-Math.min(nameWidth,contentWidth/2);
     if(!(height>0 && width>0))continue;
+    // A chosen size stays as it is where it fits, and shrinks to fit a track too short or narrow for it.
+    if(!auto){const natural=mark.getBoundingClientRect();if(natural.height<=height && natural.width<=width)continue;height=Math.min(height,parseFloat(getComputedStyle(mark).fontSize)||height);}
     mark.style.fontSize=`${height}px`;
     const box=mark.getBoundingClientRect();
     let size=Math.max(8,Math.floor(height*Math.min(1,width/box.width,height/box.height)));
@@ -1257,7 +1578,7 @@ function fitAutoTrackEmojis(trackRows) {
 // Refit after layout changes that do not redraw the timeline (window resizes) and once late
 // emoji or label fonts arrive: measuring with a fallback font leaves the emoji the wrong size.
 function refitAutoTrackEmojis() {
-  if(channelEmojiSize!=='auto' || mode!=='timeline')return;
+  if(CHANNEL_EMOJI_SIZES[channelEmojiSize]<=1&&channelEmojiSize!=='auto' || mode!=='timeline')return;
   const board=$('board');if(!board)return;
   fitAutoTrackEmojis([...board.querySelectorAll('.row[data-track-key] > .lane,.row[data-track-group-row] > .track-group-bar')].map(lane=>({lane})));
 }
@@ -1314,17 +1635,20 @@ function createTimelineTrackRenderer({laneWidths,timedPlayback,oldPositions,hadT
     for(const {message:m,x,stack:originalStack,messages:group} of renderItems) {
       const stack=dense?0:originalStack;
       const key=`${m[0]}:${m[4] ?? `${m[1]}-${m[2]}-${m[3]}`}`;
-      const b=reusable.get(key)?.shift()||element('button','','clip');
-      const contentChanged=!b.messages || b.messages.length!==group.length || b.messages.some((message,index)=>message!==group[index]);
+      const kept=reusable.get(key)?.shift(),b=kept||element('button','','clip');
       b.messages=group;b.visibleMessages=group;
-      if(contentChanged) renderTimelineClipContent(b,m);
+      if(b.contentKey!==timelineClipContentKey(b,m)) renderTimelineClipContent(b,m);
+      else b.renderedMessage=m;
       b.classList.toggle('dm-failed',m[7]===true && m[5]==='Failed');
       const messageKind=mergedGroup?trackKind(m[0]):kind;
       if(mergedGroup) {const color=trackColor(messageKind,m[0]);b.style.setProperty('--track',color);b.style.setProperty('--track-ink',trackInk(color));b.style.setProperty('--track-shade',trackShade(color));}
       setSenderBubbleColor(b.style,messageKind,m,contactPreferenceIds.get(m[0]));
       b.style.height='';
       b.style.left=liveTrack?`${x}px`:`${(m[1]-start)/span*100}%`;
-      b.style.top=`${clipInset}px`;b.style.zIndex=String(group.includes(selected)?1000000:20+(overlay?renderOrder++:stack));
+      // A kept bubble stays where it was until its stack is placed below (its height does not depend on it), so an
+      // unmoved bubble is not restyled.
+      if(!kept) b.style.top=`${clipInset}px`;
+      b.style.zIndex=String(group.includes(selected)?1000000:20+(overlay?renderOrder++:stack));
       b.dataset.timelineKey=key;
       b.dataset.stack=String(stack);
       const previous=oldPositions?.get(b.dataset.timelineKey);
@@ -1338,24 +1662,25 @@ function createTimelineTrackRenderer({laneWidths,timedPlayback,oldPositions,hadT
       b.timelineHandlersInstalled=true;
       let longPressTimer=0, touchDoubleTapTimer=0, lastTouchAt=0, clickTimer=0, pressPointer=null, pressX=0, pressY=0;
       const cancelLongPress=()=>{if(longPressTimer){clearTimeout(longPressTimer);longPressTimer=0;}pressPointer=null;};
+      // A hold enlarges the message and a double click opens its actions, unless Settings swaps them. A double click
+      // reaches here twice (the timed second click, then dblclick), so the enlarged view only opens once.
+      const enlarge=(byHold=false)=>{if(!$('messageZoomDialog').open){openMessageZoom(b.renderedMessage);zoomOpenedByPress=byHold;}},actions=()=>showMessageActionsBubble(b.renderedMessage,b);
+      const holdAction=()=>messageGestures==='swap'?actions():enlarge(true),doubleAction=()=>messageGestures==='swap'?enlarge():actions();
       b.addEventListener('pointerdown',e=>{
         if(e.button!==0 && e.pointerType!=='touch') return;
         cancelLongPress();b.longPressTriggered=false;
         pressPointer=e.pointerId;pressX=e.clientX;pressY=e.clientY;
-        longPressTimer=window.setTimeout(()=>{longPressTimer=0;pressPointer=null;if(clickTimer)clearTimeout(clickTimer);clickTimer=0;b.longPressTriggered=true;window.getSelection?.()?.removeAllRanges();openMessageZoom(b.renderedMessage);},550);
+        longPressTimer=window.setTimeout(()=>{longPressTimer=0;pressPointer=null;if(clickTimer)clearTimeout(clickTimer);clickTimer=0;b.longPressTriggered=true;window.getSelection?.()?.removeAllRanges();holdAction();},550);
       });
       b.addEventListener('pointermove',e=>{if(e.pointerId===pressPointer && Math.hypot(e.clientX-pressX,e.clientY-pressY)>8) cancelLongPress();});
       b.addEventListener('pointerup',e=>{if(e.pointerId===pressPointer) cancelLongPress();});
       b.addEventListener('pointercancel',e=>{if(e.pointerId===pressPointer) cancelLongPress();});
       b.addEventListener('pointerleave',e=>{if(e.pointerId===pressPointer) cancelLongPress();});
-      b.addEventListener('dblclick',e=>{e.preventDefault();if(doubleClickEnabled){if(clickTimer)clearTimeout(clickTimer);clickTimer=0;showMessageActionsBubble(b.renderedMessage,b);}});
+      b.addEventListener('dblclick',e=>{e.preventDefault();if(clickTimer)clearTimeout(clickTimer);clickTimer=0;doubleAction();});
       b.onclick=()=>{
         if(b.longPressTriggered){b.longPressTriggered=false;return;}
-        if(!singleClickEnabled && !doubleClickEnabled) return;
-        const select=()=>selectTimelineMessage(b.renderedMessage);
-        if(clickTimer){clearTimeout(clickTimer);clickTimer=0;if(doubleClickEnabled){showMessageActionsBubble(b.renderedMessage,b);return;}}
-        if(doubleClickEnabled) clickTimer=window.setTimeout(()=>{clickTimer=0;if(singleClickEnabled) selectTimelineMessage(b.renderedMessage);},280);
-        else if(singleClickEnabled) select();
+        if(clickTimer){clearTimeout(clickTimer);clickTimer=0;doubleAction();return;}
+        clickTimer=window.setTimeout(()=>{clickTimer=0;selectTimelineMessage(b.renderedMessage);},280);
       };
       }
       orderedClips.push(b);
@@ -1406,11 +1731,33 @@ function timeline() {
   else if(followLive){const newest=newestTime(channel());if(Number.isFinite(newest))start=newest-span*.82;}
   const followTargets=[];
   const existingRuler=board.querySelector(':scope > .row:first-child');
+  // Track rows stay on the board between redraws, so their bubbles keep their computed styles: styling every bubble
+  // afresh cost far more than the rest of a redraw. Each kept row gets a new header; anything else is rebuilt.
+  const previousRows=new Map();
   if(existingRuler?.querySelector('#zoomSlider')) {
-    for(const child of [...board.children]) if(child!==existingRuler) child.remove();
+    for(const child of [...board.children]) {
+      if(child===existingRuler) continue;
+      if(child.dataset?.trackKey && !previousRows.has(child.dataset.trackKey)) previousRows.set(child.dataset.trackKey,child);
+      else child.remove();
+    }
   } else board.replaceChildren();
+  let rowCursor=null;
+  // Rows go on the board in display order. A kept row already in place is left there: moving it would restyle it.
+  function placeRow(r) {
+    if(r===rowCursor) rowCursor=r.nextElementSibling;
+    else board.insertBefore(r,rowCursor);
+  }
   function row(label, i, kind) {
-    const r=element('div','','row'),lane=element('div','','lane'),header=element('div','','track-header');
+    const kept=i===undefined?null:previousRows.get(trackKey(kind,i));
+    const r=kept||element('div','','row'),lane=kept?.querySelector(':scope > .lane')||element('div','','lane'),header=element('div','','track-header');
+    if(kept) {
+      kept.querySelector(':scope > .track-header')?.remove();
+      // Start the kept lane as a new one would: no pan offset and no remembered stack heights.
+      if(lane.style.getPropertyValue('--timeline-pan-x')) lane.style.removeProperty('--timeline-pan-x');
+      // The live frame keeps the live edge's place up to date; it means nothing once Live is off.
+      if(!liveTrack && lane.style.getPropertyValue('--live-marker-right')) lane.style.removeProperty('--live-marker-right');
+      lane.timelineStackHeights=undefined;
+    }
     const title=element(i===undefined?'div':'button',i===undefined?label:'','name');
     if(i!==undefined) {
       fillChannelTrackLabel(title,kind,i,label);
@@ -1428,7 +1775,7 @@ function timeline() {
         icon.append(path);title.prepend(icon);
       }
       lane.dataset.channel=i;
-      r.classList.toggle('active',i===channel());
+      r.classList.toggle('active',i===channel()&&!selectedTrackGroup);
       const reorder=element('button','⠿','track-reorder');
       reorder.type='button';reorder.dataset.reorderKey=key;reorder.title=`Drag to reorder ${label}; focus and use Alt+Up/Down to move`;
       reorder.setAttribute('aria-label',`Reorder track: ${label}`);reorder.setAttribute('aria-keyshortcuts','Alt+ArrowUp Alt+ArrowDown');
@@ -1465,7 +1812,8 @@ function timeline() {
       decrease.setAttribute('aria-label',`Decrease ${label} track height; currently ${trackLines} lines`);increase.setAttribute('aria-label',`Increase ${label} track height; currently ${trackLines} lines`);
       decrease.onclick=e=>{e.stopPropagation();setTrackHeight(kind,i,trackLines-1);};increase.onclick=e=>{e.stopPropagation();setTrackHeight(kind,i,trackLines+1);};
       heightControls.append(decrease,element('span',`${trackLines}L`,'track-height-value'),increase);
-      header.append(title,picker,actions,heightControls);r.append(header,lane);
+      header.append(title,picker,actions,heightControls);
+      if(kept) r.insertBefore(header,lane); else r.append(header,lane);
     } else r.append(title,lane);
     if(i!==undefined) {
       const resize=element('div','','track-resize-edge');
@@ -1476,26 +1824,28 @@ function timeline() {
       resize.onkeydown=e=>{if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;e.preventDefault();e.stopPropagation();setTrackHeight(kind,i,lines+(e.key==='ArrowDown'?1:-1));};
       header.append(resize);
     }
-    board.append(r);return lane;
+    if(i===undefined) board.append(r); else placeRow(r);
+    return lane;
   }
-  function groupRow(id,items) {
-    const group=trackGroupById(id),collapsed=collapsedTrackGroups.has(id),key=`group:${id}`;
+  // A focused group (double-click its bar) fills the timeline with one bar showing all its tracks' messages.
+  function groupRow(id,items,focused=false) {
+    const group=trackGroupById(id),collapsed=focused||collapsedTrackGroups.has(id),key=`group:${id}`;
     const r=element('div','','row track-group-row'),header=element('div','','track-header'),bar=element('div','','track-group-bar');
-    r.dataset.trackGroupRow=id;r.dataset.groupKeys=items.map(t=>trackKey(t.kind,t.id)).join(' ');r.dataset.groupStyle=group.style;r.classList.toggle('collapsed',collapsed);
+    r.classList.toggle('active',selectedTrackGroup===id);r.dataset.trackGroupRow=id;r.dataset.groupKeys=items.map(t=>trackKey(t.kind,t.id)).join(' ');r.dataset.groupStyle=group.style;r.classList.toggle('collapsed',collapsed);
     const color=group.color||trackColor(items[0].kind,items[0].id);
     r.style.setProperty('--track',color);r.style.setProperty('--track-ink',trackInk(color));r.style.setProperty('--track-shade',trackShade(color));
     // An open group's bar shrinks to a single line: its tracks are on show below it. A closed bar
     // follows the global track height unless the group has its own, exactly like a track.
-    const lines=collapsed?trackGroupHeightLines(group):1,rowHeight=trackHeightForLines(lines,mobileTracks);
-    r.classList.toggle('compact-track-row',lines===1);
-    bar.style.height=bar.style.minHeight=`${rowHeight+2}px`;bar.style.setProperty('--track-row-height',`${rowHeight}px`);
+    const lines=collapsed?trackGroupHeightLines(group):1,rowHeight=focused?focusedRowHeight(lines):trackHeightForLines(lines,mobileTracks);
+    r.classList.toggle('compact-track-row',lines===1&&!focused);r.classList.toggle('focused-group-row',focused);
+    bar.style.height=bar.style.minHeight=`${focused?rowHeight:rowHeight+2}px`;r.style.setProperty('--group-bar-height',bar.style.height);bar.style.setProperty('--track-row-height',`${rowHeight}px`);
     const toggle=element('button','','name track-group-toggle');
     toggle.type='button';toggle.setAttribute('aria-expanded',String(!collapsed));
     const count=`${items.length} track${items.length===1?'':'s'}`;
-    toggle.title=`${collapsed?'Expand':'Collapse'} group: ${group.name}`;
+    toggle.title=focused?`Show every track again (leave ${group.name})`:`${collapsed?'Expand':'Collapse'} group: ${group.name}`;
     toggle.setAttribute('aria-label',`Group: ${group.name}, ${count}; ${collapsed?'collapsed':'expanded'}`);
     fillTrackGroupLabel(toggle,group,collapsed);
-    toggle.onclick=e=>trackEmojiClick(e,()=>toggleTrackGroupCollapsed(id),()=>openTrackGroupSettings(id));
+    toggle.onclick=e=>trackEmojiClick(e,()=>focused?toggleTrackFocus(key):toggleTrackGroupCollapsed(id),()=>openTrackGroupSettings(id));
     // Reorder, hide and palette sit in the same action strip, in the same order, as a track's.
     const reorder=element('button','⠿','track-reorder');
     reorder.type='button';reorder.dataset.reorderKey=key;reorder.title=`Drag to reorder group ${group.name}; focus and use Alt+Up/Down to move`;
@@ -1525,17 +1875,17 @@ function timeline() {
     resize.setAttribute('aria-label',`Resize group: ${group.name}`);resize.setAttribute('aria-valuemin','1');resize.setAttribute('aria-valuenow',String(lines));resize.setAttribute('aria-valuetext',`${lines} lines`);
     resize.title=`Drag to resize ${group.name}; use Up and Down arrow keys`;
     resize.onkeydown=e=>{if(e.key!=='ArrowUp'&&e.key!=='ArrowDown')return;e.preventDefault();e.stopPropagation();setTrackGroupHeight(id,lines+(e.key==='ArrowDown'?1:-1));};
-    header.addEventListener('click',e=>{if(!e.target.closest('button,input,.track-resize-edge'))toggleTrackGroupCollapsed(id);});
-    // Only a closed bar's height can change, so only it has the resize edge.
-    header.append(toggle,actions,heightControls,...(collapsed?[resize]:[]));
+    header.addEventListener('click',e=>{if(!e.target.closest('button,input,.track-resize-edge'))selectTrackGroup(id);});
+    // Only a closed bar's height can change, so only it has the resize edge; a focused bar fills the timeline.
+    if(focused)heightControls.hidden=true;
+    header.append(toggle,actions,heightControls,...(collapsed&&!focused?[resize]:[]));
     const names=items.map(t=>channelTrackLabel(t.kind,t.id,t.name));
     bar.append(element('span',`${group.emoji?`${group.emoji} `:''}${group.name} · ${collapsed?`${count} hidden: ${names.join(', ')}`:count}`,'track-group-summary'));
-    bar.title=`${collapsed?'Expand':'Collapse'} group: ${group.name}`;
-    bar.onclick=e=>{if(!e.target.closest('.clip'))toggleTrackGroupCollapsed(id);};
-    r.append(header,bar);board.append(r);
-    if(!collapsed || !showCollapsedGroupMessages) return null;
+    // The bar is a lane like a track's: taps, drags, wheel and pinches work the timeline. The name collapses it.
+    r.append(header,bar);placeRow(r);
+    if(!focused && (!collapsed || !showCollapsedGroupMessages)) return null;
     r.classList.add('group-message-row');bar.classList.add('track-group-messages');
-    bar.title=`${group.name}: ${names.join(', ')}. Click an empty part of the bar to expand.`;
+    bar.title=`${group.name}: ${names.join(', ')}`;
     return bar;
   }
   const ruler = existingRuler?.querySelector('#zoomSlider') ? existingRuler.querySelector('.lane') : row('');
@@ -1562,10 +1912,17 @@ function timeline() {
   trackOrder=[...trackOrder,...allTrackKeys.filter(key=>!knownOrder.has(key))];
   const orderIndex=new Map(trackOrder.map((key,index)=>[key,index]));
   const matching=allTracks;
-  const tracks=matching.filter(t=>(t.kind === 'channel' || trackMessages(t.id).length || addedTimelineTracks.has(trackKey(t.kind,t.id))) && (showAllOverride || !hiddenTracks.has(trackKey(t.kind,t.id)))).filter(t=>!focusedTrackKey || trackKey(t.kind,t.id)===focusedTrackKey).sort((a,b)=>orderIndex.get(trackKey(a.kind,a.id))-orderIndex.get(trackKey(b.kind,b.id)));
+  // A focused track shows alone; a focused group (key `group:<id>`) shows its tracks' messages in one bar.
+  // A focused group that has since been deleted lets go of the focus.
+  if(focusedTrackKey?.startsWith('group:') && !trackGroupById(focusedTrackKey.slice(6))){focusedTrackKey=null;$('exitTrackFocus').hidden=true;}
+  if(selectedTrackGroup && !trackGroupById(selectedTrackGroup))selectedTrackGroup=null;
+  const focusedGroup=focusedTrackKey?.startsWith('group:') ? focusedTrackKey.slice(6) : null;
+  const inFocus=t=>!focusedTrackKey || (focusedGroup ? trackGroupOf(trackKey(t.kind,t.id))===focusedGroup : trackKey(t.kind,t.id)===focusedTrackKey);
+  const focusedRowHeight=lines=>Math.max(trackHeightForLines(lines,mobileTracks),board.clientHeight-(board.querySelector('.row:first-child')?.offsetHeight||40)-2);
+  const tracks=matching.filter(t=>(t.kind === 'channel' || trackMessages(t.id).length || addedTimelineTracks.has(trackKey(t.kind,t.id))) && (showAllOverride || !hiddenTracks.has(trackKey(t.kind,t.id)))).filter(inFocus).sort((a,b)=>orderIndex.get(trackKey(a.kind,a.id))-orderIndex.get(trackKey(b.kind,b.id)));
   if(!tracks.length) {
     const hasContent=matching.some(t=>t.kind === 'channel' || trackMessages(t.id).length || addedTimelineTracks.has(trackKey(t.kind,t.id)));
-    const reason=focusedTrackKey && hasContent?'Tracks are outside the focused track.':hasContent?'Tracks are hidden. Use Show all to reveal them.':'No tracks have messages yet.';
+    const reason=focusedTrackKey && hasContent?`Tracks are outside the focused ${focusedGroup?'group':'track'}.`:hasContent?'Tracks are hidden. Use Show all to reveal them.':'No tracks have messages yet.';
     board.append(element('p',reason,'muted'));
   }
   // Layout is batched across tracks: build every row, read lane widths once, add all clips,
@@ -1573,25 +1930,29 @@ function timeline() {
   lastTimelineTrackKeys=tracks.map(t=>trackKey(t.kind,t.id));
   // Rows are appended in on-screen order: each group bar directly precedes its tracks.
   const displayRows=[];
-  for(const unit of timelineTrackUnits(tracks,t=>focusedTrackKey?null:trackGroupOf(trackKey(t.kind,t.id)))) {
+  for(const unit of timelineTrackUnits(tracks,t=>focusedTrackKey&&!focusedGroup?null:trackGroupOf(trackKey(t.kind,t.id)))) {
     if(unit.group) displayRows.push({groupBar:unit.group,items:unit.items});
-    if(!unit.group || !collapsedTrackGroups.has(unit.group)) for(const t of unit.items) displayRows.push({...t,group:unit.group});
+    if(!unit.group || (!focusedGroup && !collapsedTrackGroups.has(unit.group))) for(const t of unit.items) displayRows.push({...t,group:unit.group});
   }
+  const shownRowKeys=new Set(displayRows.filter(entry=>!entry.groupBar).map(entry=>trackKey(entry.kind,entry.id)));
+  for(const [key,kept] of previousRows) if(!shownRowKeys.has(key)) {kept.remove();previousRows.delete(key);}
+  rowCursor=ruler.parentElement.nextElementSibling;
   const trackRows=[];
   for(const entry of displayRows) {
     if(entry.groupBar) {
-      const bar=groupRow(entry.groupBar,entry.items);
+      const focused=entry.groupBar===focusedGroup,bar=groupRow(entry.groupBar,entry.items,focused);
       if(bar) {
         // A collapsed group bar showing messages renders like a track of all its members, at the group's own height.
-        const lines=trackGroupHeightLines(trackGroupById(entry.groupBar)),rowHeight=trackHeightForLines(lines,mobileTracks);
-        bar.parentElement.classList.toggle('compact-message-row',lines===1&&messageStacking==='grouped');
-        trackRows.push({lane:bar,i:null,kind:null,trackIds:entry.items.map(t=>t.id),rowHeight,clipInset:lines===1?0:3});
+        const lines=trackGroupHeightLines(trackGroupById(entry.groupBar)),rowHeight=focused?focusedRowHeight(lines):trackHeightForLines(lines,mobileTracks);
+        bar.parentElement.classList.toggle('compact-message-row',lines===1&&!focused&&messageStacking==='grouped');
+        trackRows.push({lane:bar,i:null,kind:null,trackIds:entry.items.map(t=>t.id),rowHeight,clipInset:lines===1&&!focused?0:3});
       }
       continue;
     }
     const {name,id:i,kind,group}=entry;
     const lane=row(name,i,kind);
-    if(group) {lane.parentElement.dataset.trackGroup=group;lane.parentElement.classList.add('grouped-track-row');}
+    if(group) lane.parentElement.dataset.trackGroup=group; else delete lane.parentElement.dataset.trackGroup;
+    lane.parentElement.classList.toggle('grouped-track-row',!!group);
     const trackLines=getTrackHeightLines(kind,i);
     const trackRow=lane.parentElement,compactTrackRow=!focusedTrackKey&&trackLines===1;
     trackRow.classList.toggle('compact-track-row',compactTrackRow);
@@ -1677,7 +2038,7 @@ function timeline() {
       return cached;
     });
     timelinePanLayout={board,ruler,span,width:board.clientWidth,viewportWidth:window.innerWidth,lanes};
-  }
+  } else for(const {lane} of trackRows) lane.classList.remove('timeline-pan-cache'); // kept lanes may still have it
   if(timedPlayback && trackRows.every((_,i)=>laneWidths[i]>0)) timedPlaybackLayout={board,start,span,nextBoundary:renderer.nextBoundary(),width:board.clientWidth,viewportWidth:window.innerWidth,lanes:trackRows.map(({lane},i)=>({lane,width:laneWidths[i]}))};
   board.scrollLeft=left;
   if(liveTrack) revealLiveMarker(board,ruler);
@@ -1777,6 +2138,10 @@ function moveComposerTo(host) {
   if(notice.parentElement!==host) host.append(notice);
 }
 let timelineHeaderCollapsed=false;
+const VIEW_KEY='farscape.view.v1';
+function savedView(storage){try{return storage.getItem(VIEW_KEY)==='chat'?'chat':'timeline';}catch{return 'timeline';}}
+// A link can ask for a view (the e-ink page's Back to timeline opens /?view=timeline); otherwise the remembered one.
+function startView(search,storage){const asked=new URLSearchParams(search).get('view');return asked==='chat'||asked==='timeline'?asked:savedView(storage);}
 function view(next) {
   if(next==='chat' && mode==='timeline') {
     timelineHeaderCollapsed=document.body.classList.contains('header-collapsed');
@@ -1784,7 +2149,10 @@ function view(next) {
   }
   if(next==='timeline' && mode==='chat') setHeaderCollapsed(timelineHeaderCollapsed);
   if(next!=='timeline') closeMessageZoom();
+  if(next!=='chat') chatShown=null;
   mode = next;
+  // A refresh returns to the view last used; the first visit opens on the timeline.
+  try{localStorage.setItem(VIEW_KEY,mode);}catch{}
   $('collapseHeader').disabled=mode==='chat';
   if(mode==='chat') $('messages').before($('roomControls'));
   if(mode==='timeline') $('timelineComposer').prepend($('roomControls'));
@@ -1798,8 +2166,9 @@ function view(next) {
 }
 $('chatTab').onclick = () => view('chat');
 $('timelineTab').onclick = () => view('timeline');
-// The e-reader view is its own server-rendered page (/kindle), for e-ink readers and other simple browsers.
-$('kindleTab').onclick = () => { location.href = '/kindle'; };
+// The e-reader view is its own server-rendered page, for e-ink readers and other simple browsers. The button opens the
+// copy at /eink; /kindle stays for bookmarks made before.
+$('kindleTab').onclick = () => { location.href = '/eink'; };
 const headerCollapseIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M8 12l4 4 4-4"/></svg>';
 const headerExpandIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M8 16l4-4 4 4"/></svg>';
 const toolbarCollapseIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>';
@@ -1860,21 +2229,30 @@ $('timelineNewChat').onclick = () => { sidebar(); if(!addingContact) setAddConta
 $('timelineChatCancel').onclick = () => $('timelineChatDialog').close();
 $('timelineChatForm').onsubmit = e => {
   e.preventDefault(); const value=$('timelineChatTarget').value; if(value==='') return;
-  activeChannel=Number(value); const kind=trackKind(activeChannel),key=trackKey(kind,activeChannel);
+  $('timelineChatDialog').close(); showConversationTrack(Number(value));
+};
+// Gives a conversation a timeline track (shown even before it has messages), selects it and scrolls it into view.
+function showConversationTrack(id){
+  activeChannel=id; const kind=trackKind(activeChannel),key=trackKey(kind,activeChannel);
+  lastChatPending=false;
   addedTimelineTracks.add(trackKey(kind,activeChannel));
   try { localStorage.setItem(ADDED_TRACKS_STORAGE,JSON.stringify([...addedTimelineTracks])); } catch {}
   hiddenTracks.delete(key); persistHiddenTracks(); focusedTrackKey=null; $('exitTrackFocus').hidden=true;
-  $('timelineChatDialog').close(); syncComposer(); timeline();
+  syncComposer(); timeline();
   const board=$('board'), row=[...board.querySelectorAll('.row[data-track-key]')].find(r=>r.dataset.trackKey===key);
   if(row) { const bounds=board.getBoundingClientRect(), target=row.getBoundingClientRect(); if(target.bottom>bounds.bottom) board.scrollTop+=target.bottom-bounds.bottom; else if(target.top<bounds.top) board.scrollTop-=bounds.top-target.top; }
-};
+}
 let addingContact=false;
 function setAddContactStatus(text,error=false){ const status=$('addContactStatus'); status.textContent=text; status.classList.toggle('error',error); }
+// A pasted business card fills in the form like a link does, and is kept to send with the key: the server adds the
+// contact from it and hands the radio its signed advert.
+let pendingContactCard=null;
 $('addContactKey').oninput = () => {
   const parsed=parseContactKeyInput($('addContactKey').value);
   if(!parsed.link || parsed.error) return;
+  pendingContactCard=parsed.card?{card:parsed.card,key:parsed.key}:null;
   $('addContactKey').value=parsed.key; $('addContactName').value=parsed.name; $('addContactType').value=parsed.type;
-  setAddContactStatus(`Filled in from the ${parsed.type==='room'?'room server':'companion'} link for ${parsed.name}.`);
+  setAddContactStatus(`Filled in from the ${parsed.type==='room'?'room server':'companion'} ${parsed.card?'contact card':'link'} for ${parsed.name}.`);
 };
 $('addContactForm').onsubmit = async e => {
   e.preventDefault(); if(addingContact) return;
@@ -1885,7 +2263,9 @@ $('addContactForm').onsubmit = async e => {
   if(!radioReady) { setAddContactStatus('Connect a companion before adding contacts.',true); return; }
   addingContact=true; $('addContactSubmit').disabled=true; setAddContactStatus('Adding contact…');
   try {
-    const result=await action('add-contact',{key:parsed.key,name,type:parsed.link?parsed.type:$('addContactType').value});
+    const card=pendingContactCard && pendingContactCard.key===parsed.key ? pendingContactCard.card : null;
+    const result=await action('add-contact',card?{card}:{key:parsed.key,name,type:parsed.link?parsed.type:$('addContactType').value});
+    pendingContactCard=null;
     const id=Number(result.id), deadline=Date.now()+20000;
     while(!contacts.has(id) && Date.now()<deadline) { await new Promise(resolve=>setTimeout(resolve,1000)); await refresh(); }
     if(!contacts.has(id)) { setAddContactStatus("The companion didn't confirm the contact. Check the connection and try again.",true); return; }
@@ -1897,11 +2277,10 @@ $('addContactForm').onsubmit = async e => {
   finally { addingContact=false; $('addContactSubmit').disabled=false; }
 };
 $('search').oninput = sidebar;
-$('draft').oninput = () => { drafts[channel()] = $('draft').value; };
-limitMessageInputOn($('draft'),()=>channel());
+$('draft').oninput = () => { drafts[channel()] = $('draft').value; markMessageLength($('draft'),channel(),$('draft').value); };
 function syncByteNotice() {
   if(!live) return;
-  $('demoNotice').textContent=radioReady ? `${messageByteLimit(channel())} UTF-8 bytes maximum` : 'Connect a companion to send and receive.';
+  $('demoNotice').textContent=radioReady ? `Messages over ${messageByteLimit(channel())} UTF-8 bytes are sent in parts` : 'Connect a companion to send and receive.';
 }
 let composerSending = false;
 $('composer').onsubmit = async e => {
@@ -1912,12 +2291,14 @@ $('composer').onsubmit = async e => {
   if(!$('draft').disabled) draft.focus({preventScroll:true});
   if (live) {
     const ch = channel();
-    if (messageBytes(ch,text).over) return;
-    // The draft is only cleared once the server answers, so a second Enter or tap meanwhile would send it twice.
+    if (!splitMessage(text,messageByteLimit(ch)).length) return;
+    // A second Enter or tap while a send is in flight must not send it twice.
     if (composerSending) return;
     composerSending = true;
-    try { await action('send',{destination:ch,text}); if (drafts[ch]?.trim() === text) drafts[ch]=''; syncComposer(); await refresh(); }
-    catch (err) { $('demoNotice').textContent = err.message; }
+    // A long message takes seconds to go out in parts, so the box empties at once; anything unsent comes back.
+    if (drafts[ch]?.trim() === text) { drafts[ch]=''; syncComposer(); }
+    try { await sendMessageParts(ch,text,sendProgress(ch)); await refresh(); }
+    catch (err) { if (!drafts[ch]?.trim()) { drafts[ch]=err.unsent || draftText; syncComposer(); } $('demoNotice').textContent = err.message; }
     finally { composerSending = false; }
     return;
   }
@@ -2016,8 +2397,10 @@ function panTimelinePixels(deltaPixels,width) {
     if(start===wheelPanStart && span===wheelPanSpan) timeline('pan');
   });
 }
+// Everything that scrolls, zooms and takes taps like a track's lane: channel lanes and group bars alike.
+const timelineLanes='.lane,.track-group-bar';
 board.addEventListener('wheel', e => {
-  const lane=e.target.closest('.lane');
+  const lane=e.target.closest(timelineLanes);
   if(e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.deltaY && Math.abs(e.deltaY)>=Math.abs(e.deltaX)) {
     const row=lane?.closest('.row[data-track-key]');if(!row)return;
     e.preventDefault();const [kind,id]=row.dataset.trackKey.split(':');
@@ -2079,6 +2462,7 @@ async function openChannelSettings(id,name,kind='channel'){
   const target=channelSettingsTarget={id,key,kind,identity,name,record:null};
   $('channelSettingsDelete').hidden=!(radioReady && (kind==='channel'?channelSlots.has(id):contacts.get(id)?.kind===kind));$('channelSettingsDelete').disabled=false;
   $('channelSettingsDelete').textContent=`Remove ${kind==='channel'?'channel':kind==='room'?'room':'contact'} from radio`;
+  $('channelSettingsClearHistory').hidden=!conversationMessageCount(kind,id);
   $('channelSettingsTitle').textContent=kind==='channel'?'Channel appearance and sound':kind==='room'?'Room appearance and sound':'Direct message appearance and sound';
   $('channelSettingsDialog').querySelectorAll('[data-channel-only]').forEach(el=>el.hidden=false);channelSoundRemovePending=false;
   $('channelSettingsName').textContent=name;$('channelSettingsEmoji').value='';$('channelSettingsColor').value=trackColor(kind,id);$('channelSettingsColor').disabled=kind!=='channel'&&!identity;
@@ -2097,17 +2481,48 @@ async function openChannelSettings(id,name,kind='channel'){
   }catch(error){if(channelSettingsTarget===target)$('channelSettingsStatus').textContent=`Unable to load sound settings: ${error.message||error}`;}
 }
 $('channelSettingsClose').onclick=()=>$('channelSettingsDialog').close();
-// Removing a channel, room or contact from the radio asks once more in a confirmation box, then
-// takes its track off the timeline; its messages stay in this session's history.
+// Asks before removing a conversation or deleting messages, in the page's own box so it can offer to delete the
+// message history too. Resolves to null when cancelled, or to {clearHistory}.
+let removeConfirmResolve=null;
+function confirmRemoval({title,text,action:label='Remove',history=null}){
+  if(removeConfirmResolve)finishRemoval(false);
+  $('removeConfirmTitle').textContent=title;$('removeConfirmText').textContent=text;$('removeConfirmGo').textContent=label;
+  $('removeConfirmHistoryRow').hidden=!history;$('removeConfirmHistoryLabel').textContent=history||'';$('removeConfirmHistory').checked=false;
+  return new Promise(resolve=>{removeConfirmResolve=resolve;$('removeConfirmDialog').showModal();$('removeConfirmCancel').focus();});
+}
+function finishRemoval(ok){
+  const resolve=removeConfirmResolve;removeConfirmResolve=null;
+  const clearHistory=!$('removeConfirmHistoryRow').hidden && $('removeConfirmHistory').checked;
+  if($('removeConfirmDialog').open)$('removeConfirmDialog').close();
+  if(resolve)resolve(ok?{clearHistory}:null);
+}
+$('removeConfirmGo').onclick=()=>finishRemoval(true);
+$('removeConfirmCancel').onclick=()=>finishRemoval(false);
+$('removeConfirmDialog').addEventListener('close',()=>finishRemoval(false));
+// How many of a conversation's messages the page holds (the newest 250 at most), to say what deleting removes.
+function conversationMessageCount(kind,id){
+  const list=kind==='channel'?(lastState?.channels||[]).find(c=>c.id===id)?.messages:contacts.get(id)?.messages;
+  return list?.length||0;
+}
+// Removing a channel, room or contact from the radio asks once more in a confirmation box, which can also delete its
+// message history, then takes its track off the timeline.
+$('channelSettingsClearHistory').onclick=async()=>{
+  const target=channelSettingsTarget;if(!target)return;
+  const count=conversationMessageCount(target.kind,target.id);
+  if(!await confirmRemoval({title:`Delete the messages in ${target.name}?`,text:`${count?`Every message stored for ${target.name}`:'Any messages stored'} is deleted from this service, for every browser using it. The ${target.kind==='channel'?'channel':'contact'} stays on the radio. This cannot be undone.`,action:'Delete history'}))return;
+  try{await action('clear-history',{destination:target.id,confirm:'CLEAR'});$('channelSettingsStatus').textContent='Message history deleted.';refresh();}
+  catch(error){if(channelSettingsTarget===target)$('channelSettingsStatus').textContent=`Unable to delete the history: ${error.message||error}`;}
+};
 $('channelSettingsDelete').onclick=async()=>{
   const target=channelSettingsTarget;if(!target)return;
   const isChannel=target.kind==='channel';
   if(isChannel?!channelSlots.has(target.id):contacts.get(target.id)?.kind!==target.kind)return;
-  if(!confirm(`Remove ${target.name} from the radio? Its messages stay in history.`))return;
+  const answer=await confirmRemoval({title:`Remove ${target.name}?`,text:`${target.name} is removed from the radio${isChannel?'; you can add the channel again with its key or #name':' and can be added again when it next advertises'}.`,history:'Also delete its message history from this service'});
+  if(!answer || channelSettingsTarget!==target)return;
   $('channelSettingsDelete').disabled=true;
   try{
-    if(isChannel)await action('channel',{slot:channelSlots.get(target.id),remove:true,confirm:'REMOVE'});
-    else await action('remove-contact',{destination:target.id,confirm:'REMOVE'});
+    if(isChannel)await action('channel',{slot:channelSlots.get(target.id),remove:true,confirm:'REMOVE',clearHistory:answer.clearHistory});
+    else await action('remove-contact',{destination:target.id,confirm:'REMOVE',clearHistory:answer.clearHistory});
     if(channelSettingsTarget===target)$('channelSettingsDialog').close();refresh();
   }
   catch(error){if(channelSettingsTarget===target){$('channelSettingsStatus').textContent=`Unable to remove ${target.name}: ${error.message||error}`;$('channelSettingsDelete').disabled=false;}}
@@ -2256,8 +2671,19 @@ window.addEventListener('resize',()=>positionRulerClock());
 if(typeof ResizeObserver==='function')new ResizeObserver(()=>positionRulerClock()).observe($('board'));
 let actionBubbleMessage=null,actionBubbleAnchor=null;
 function setConnectionIndicator(label,connected,detail=''){const el=$('connection');if(!el)return;el.dataset.state=connected?'connected':'disconnected';el.setAttribute('aria-label',label);el.title=detail||label;}
-const messageActionCopy=$('messageActionCopy'),messageActionReply=$('messageActionReply'),messageActionFavorite=$('messageActionFavorite');
+const messageActionCopy=$('messageActionCopy'),messageActionReply=$('messageActionReply'),messageActionFavorite=$('messageActionFavorite'),messageActionRetry=$('messageActionRetry');
 const timelineReplyDrafts=new Map(),messageActionsHome=$('messageActionsBubble').parentElement;
+// A failed outgoing message (direct, room or channel) can be sent again. The radio server sends it afresh and drops
+// the failed copy, so it moves to the present instead of appearing twice.
+const canRetryMessage=message=>live && message?.[7]===true && message[5]==='Failed';
+async function retryMessage(message,button=null){
+  if(button)button.disabled=true;
+  try{await action('retry',{destination:message[0],message:message[4]});await refresh();}
+  catch(err){
+    if(button)button.disabled=false;
+    const notice=mode==='chat'?$('demoNotice'):$('timelineNotice');notice.textContent=err.message||'Unable to retry';notice.hidden=false;
+  }
+}
 function closeMessageActionsBubble(){actionBubbleMessage=null;actionBubbleAnchor=null;$('messageActionsBubble').hidden=true;}
 // Icon and text ink for the actions bubble follows the colour actually painted behind it, not the track colour.
 let colorProbe=null;
@@ -2281,13 +2707,25 @@ function inkMessageActionsByBackground(bubble){
   bubble.style.setProperty('color',readableInk(...paintedBackground(bubble)));
   for(const button of bubble.querySelectorAll('button'))button.style.setProperty('color',readableInk(...paintedBackground(button)));
 }
+// Where a track's messages are drawn: its own lane, or the bar of a collapsed group that shows them. A clip in a
+// group's bar carries its track's colours itself, so a hidden sample put there needs them too.
+function messageSampleClip(kind,id){
+  const key=trackKey(kind,id),board=$('board');
+  const row=[...board.querySelectorAll('.row[data-track-key]')].find(r=>r.dataset?.trackKey===key);
+  const group=row?null:[...board.querySelectorAll('.row.group-message-row[data-group-keys]')].find(r=>r.dataset.groupKeys.split(' ').includes(key));
+  const lane=row?row.querySelector('.lane'):group?.querySelector('.track-group-bar');
+  if(!lane)return null;
+  const sample=document.createElement('button');sample.type='button';sample.className='clip';
+  sample.style.setProperty('visibility','hidden');sample.style.setProperty('pointer-events','none');
+  if(group){const color=trackColor(kind,id);sample.style.setProperty('--track',color);sample.style.setProperty('--track-ink',trackInk(color));sample.style.setProperty('--track-shade',trackShade(color));}
+  sample.lane=lane;return sample;
+}
 function styleMessageActionsForTrack(message,bubble){
   const kind=trackKind(message[0]),key=trackKey(kind,message[0]);
   const row=[...$('board').querySelectorAll('.row[data-track-key]')].find(r=>r.dataset?.trackKey===key);
   if(kind==='dm'||kind==='room'){
-    const lane=row?.querySelector('.lane');if(!lane)return;
-    const sample=document.createElement('button');sample.type='button';sample.className='clip';
-    sample.style.setProperty('visibility','hidden');sample.style.setProperty('pointer-events','none');
+    const sample=messageSampleClip(kind,message[0]);if(!sample)return;
+    const lane=sample.lane;
     sample.classList.toggle('dm-failed',message[7]===true && message[5]==='Failed');
     const original=[...(lane.querySelectorAll?.('.clip')||[])].find(clip=>clip.messages?.includes(message));
     if(original?.getAttribute('aria-current')==='true')sample.setAttribute('aria-current','true');
@@ -2297,7 +2735,7 @@ function styleMessageActionsForTrack(message,bubble){
     for(const property of ['background','color','border-top','border-right','border-bottom','border-left','border-radius','box-shadow','font-family','font-size','font-weight','line-height'])bubble.style.setProperty(property,appearance.getPropertyValue(property));
     sample.remove();return;
   }
-  const color=row?.style.getPropertyValue('--track');
+  const color=row?row.style.getPropertyValue('--track'):messageSampleClip(kind,message[0])&&trackColor(kind,message[0]);
   if(!color)return;
   bubble.style.setProperty('background',color);bubble.style.setProperty('color',trackInk(color));bubble.style.setProperty('border-color',color);
 }
@@ -2310,7 +2748,7 @@ function showMessageActionsBubble(message,clip){
   if(bubble.parentElement!==host)host.append(bubble);
   bubble.style.cssText='';
   const invite=/meshcore:\/\/(?:channel|contact)\/add\?/.test(String(message[3]??''));
-  const buttons=[messageActionCopy,messageActionReply,messageActionFavorite];
+  const buttons=[...(canRetryMessage(message)?[messageActionRetry]:[]),messageActionCopy,messageActionReply,messageActionFavorite];
   bubble.classList.toggle('has-invite',invite); // a class rather than :has(), which Safari before 15.4 drops
   if(invite){
     const body=element('div','','invite-action-body'),actions=element('div','','invite-action-buttons');
@@ -2326,6 +2764,7 @@ function showMessageActionsBubble(message,clip){
   bubble.style.left=`${scrollX+Math.max(8,Math.min(window.innerWidth-bubble.offsetWidth-8,rect.left+4))}px`;
   bubble.style.top=`${scrollY+Math.max(8,Math.min(window.innerHeight-bubble.offsetHeight-8,rect.bottom+6))}px`;
 }
+messageActionRetry.onclick=()=>{const message=actionBubbleMessage;closeMessageActionsBubble();if(message)retryMessage(message);};
 messageActionFavorite.onclick=()=>{
   if(!actionBubbleMessage)return;
   const message=actionBubbleMessage;toggleFavoriteMessage(message);
@@ -2338,6 +2777,12 @@ messageActionFavorite.onclick=()=>{
 // Pressing and holding a timeline message shows it as one big bubble in large type over the page; swiping (or the arrows)
 // steps through the same channel, and clicking anywhere off the bubble (or Escape) closes it.
 let zoomMessage=null,zoomSwipe=null,zoomHoldTimer=0,zoomReplying=false,zoomReplySending=false;
+// When a press (a hold, or the second click or tap of a double) opens the view, lifting the finger can still fire a
+// mousedown and click, which land on the view now covering the page: they must neither close it nor take focus from
+// its text box. The next real press clears the flag (iOS fires no such events after a hold).
+let zoomOpenedByPress=false;
+document.addEventListener('pointerdown',()=>{zoomOpenedByPress=false;},true);
+document.addEventListener('mousedown',e=>{if(zoomOpenedByPress && $('messageZoomDialog').open)e.preventDefault();},true);
 // Double-clicking (or pressing and holding) the enlarged message opens Copy/Reply/Favourite for it.
 function showMessageZoomActions(){if(zoomMessage)showMessageActionsBubble(zoomMessage,$('messageZoomBubble'));}
 function messageZoomPosition(messages,current){
@@ -2349,11 +2794,8 @@ function messageZoomPosition(messages,current){
 // The large bubble copies how the message's own clip is painted (sender colour, accent edge), but keeps its own large type.
 function styleMessageZoomBubble(message,bubble){
   bubble.style.cssText='';
-  const kind=trackKind(message[0]),key=trackKey(kind,message[0]);
-  const lane=[...$('board').querySelectorAll('.row[data-track-key]')].find(r=>r.dataset?.trackKey===key)?.querySelector('.lane');
+  const kind=trackKind(message[0]),sample=messageSampleClip(kind,message[0]),lane=sample?.lane;
   if(!lane){styleMessageActionsForTrack(message,bubble);bubble.style.removeProperty('font-size');bubble.style.removeProperty('line-height');return;}
-  const sample=document.createElement('button');sample.type='button';sample.className='clip';
-  sample.style.setProperty('visibility','hidden');sample.style.setProperty('pointer-events','none');
   sample.classList.toggle('dm-failed',message[7]===true && message[5]==='Failed');
   setSenderBubbleColor(sample.style,kind,message,contactPreferenceIds.get(message[0]));
   lane.append(sample);
@@ -2414,68 +2856,97 @@ function dismissMessageZoom(){
   else if(zoomReplying)closeMessageZoomReply();
   else closeMessageZoom();
 }
-// Reply mode turns the big bubble into a big reply bubble: the message is quoted small above a large text box in the
-// colours of a message we send there. Drafts are kept per message, like the floating reply composer's.
+// Reply mode turns the big bubble into a big reply bubble: a large text box in the colours of a message we send there,
+// without the replied-to message quoted above it. Drafts are kept per message, like the floating reply composer's.
 function canSendTo(id){
   const c=contacts.get(id);
-  return !live || !!(radioReady && title(id) && (c?.kind!=='room' || c.joined));
+  return !live || !!(radioReady && title(id) && c?.onRadio!==false && (c?.kind!=='room' || c.joined));
 }
 function replyHintText(id){
   const contact=contacts.get(id);
-  return live && !radioReady ? 'Companion disconnected.' : contact?.kind==='room' && !contact.joined ? 'Log into the room in Chat before sending.' : trackKind(id)==='dm' ? `Reply privately to ${title(id)}.` : `Reply in ${title(id)}; channel messages are visible to its members.`;
+  return live && !radioReady ? 'Companion disconnected.' : contact?.onRadio===false ? OFF_RADIO_HINT : contact?.kind==='room' && !contact.joined ? 'Log into the room in Chat before sending.' : trackKind(id)==='dm' ? `Reply privately to ${title(id)}.` : `Reply in ${title(id)}; channel messages are visible to its members.`;
 }
+// Reply mode has no hint line or buttons: the box says why it cannot send in its placeholder and tooltip.
 function syncMessageZoomReplyHint(){
-  if(!zoomReplying || !zoomMessage)return;
-  const id=zoomMessage[0],input=$('messageZoomReplyInput');
-  $('messageZoomReplyHint').textContent=replyHintText(id);
+  if(!zoomReplying)return;
+  const form=$('messageZoomReply'),id=Number(form.dataset.destination),input=$('messageZoomReplyInput');
   input.disabled=!canSendTo(id);
-  $('messageZoomReplySend').disabled=input.disabled || zoomReplySending;
+  input.placeholder=input.disabled?replyHintText(id):form.dataset.compose?'Message…':'Reply…';
+}
+// The large view's text box keeps its draft with the floating composer's: per message for a reply, per track for a
+// new message.
+function zoomDraftStore(){
+  const form=$('messageZoomReply');
+  return form.dataset.compose?{drafts:timelineComposerDrafts,key:form.dataset.destination}:{drafts:timelineReplyDrafts,key:form.dataset.replyKey};
+}
+// Writing a new message in the large view: the reply bubble with no quoted message, for one track.
+function openMessageZoomCompose(channelId){
+  const dialog=$('messageZoomDialog'),form=$('messageZoomReply'),input=$('messageZoomReplyInput'),key=String(channelId);
+  closeMessageActionsBubble();if(zoomReplying)closeMessageZoomReply(false);
+  zoomMessage=null;zoomReplying=true;clearTimeout(zoomHoldTimer);zoomHoldTimer=0;zoomSwipe=null;
+  if(!dialog.open)dialog.showModal();
+  syncMessageZoomViewport();
+  delete form.dataset.replyKey;form.dataset.compose='1';form.dataset.destination=key;input.dataset.replyPrefix='';
+  form.style.cssText='';
+  styleAsOutgoingMessage(channelId,form,['background','color','border-top','border-right','border-bottom','border-left','font-family']);
+  form.style.removeProperty('font-size');
+  input.value=timelineComposerDrafts.get(key)||'';input.setCustomValidity('');
+  $('messageZoomBubble').hidden=true;form.hidden=false;dialog.classList.add('replying');
+  dialog.setAttribute('aria-label',`New message to ${title(channelId)||'this track'}`);
+  form.classList.remove('slide-next');void form.offsetWidth;form.classList.add('slide-next');
+  syncMessageZoomReplyHint();resizeMessageZoomReply();
+  input.focus({preventScroll:true});input.setSelectionRange(input.value.length,input.value.length);
 }
 function openMessageZoomReply(){
   const message=zoomMessage;if(!message)return;
   const form=$('messageZoomReply'),input=$('messageZoomReplyInput'),key=messageKey(message);
   const initial=readerReplyDraft('','',message[2],trackKind(message[0]),message[7]===true||message[2]==='You');
   zoomReplying=true;clearTimeout(zoomHoldTimer);zoomHoldTimer=0;zoomSwipe=null;
+  delete form.dataset.compose;
   form.dataset.replyKey=key;form.dataset.destination=String(message[0]);input.dataset.replyPrefix=initial.autoPrefix;
-  $('messageZoomReplyTo').textContent=`${message[2]} · ${clock(message[1])}`;
-  $('messageZoomReplyQuote').textContent=String(message[3]??'');
   form.style.cssText='';
   styleAsOutgoingMessage(message[0],form,['background','color','border-top','border-right','border-bottom','border-left','font-family']);
   form.style.removeProperty('font-size');
   input.value=timelineReplyDrafts.has(key)?timelineReplyDrafts.get(key):initial.text;input.setCustomValidity('');
   $('messageZoomBubble').hidden=true;form.hidden=false;$('messageZoomDialog').classList.add('replying');
   form.classList.remove('slide-next');void form.offsetWidth;form.classList.add('slide-next');
-  syncMessageZoomReplyHint();if(live)limitMessageInput(input,message[0]);resizeMessageZoomReply();
+  syncMessageZoomReplyHint();resizeMessageZoomReply();
   input.focus({preventScroll:true});input.setSelectionRange(input.value.length,input.value.length);
 }
 function closeMessageZoomReply(restore=true){
-  const form=$('messageZoomReply');
-  if(form.dataset.replyKey!==undefined)timelineReplyDrafts.set(form.dataset.replyKey,$('messageZoomReplyInput').value);
+  const form=$('messageZoomReply'),{drafts,key}=zoomDraftStore(),composing=!!form.dataset.compose;
+  if(zoomReplying && key!==undefined)drafts.set(key,$('messageZoomReplyInput').value);
   zoomReplying=false;form.hidden=true;$('messageZoomBubble').hidden=false;$('messageZoomDialog').classList.remove('replying');
-  if(restore && zoomMessage){renderMessageZoom();$('messageZoomBubble').focus({preventScroll:true});}
+  delete form.dataset.compose;
+  // A new message has no enlarged message underneath it, so leaving it closes the view.
+  if(restore && composing)closeMessageZoom();
+  else if(restore && zoomMessage){renderMessageZoom();$('messageZoomBubble').focus({preventScroll:true});}
 }
 function resizeMessageZoomReply(){
-  const input=$('messageZoomReplyInput');
+  const input=$('messageZoomReplyInput'),form=$('messageZoomReply');
+  markMessageLength(form,Number(form.dataset.destination),input.value);
   input.style.height='auto';
   const limit=Math.max(60,(window.visualViewport?.height||window.innerHeight)-220);
   input.style.height=`${Math.min(input.scrollHeight,limit)}px`;input.style.overflowY=input.scrollHeight>limit?'auto':'hidden';
 }
 async function sendMessageZoomReply(){
   const form=$('messageZoomReply'),input=$('messageZoomReplyInput'),original=input.value,text=original.trim();
-  const destination=Number(form.dataset.destination),key=form.dataset.replyKey;
+  const destination=Number(form.dataset.destination),{drafts,key}=zoomDraftStore(),same=()=>zoomReplying && zoomDraftStore().drafts===drafts && zoomDraftStore().key===key;
   if(!zoomReplying || zoomReplySending || input.disabled)return;
-  if(!text || !readerHasReplyText(original,input.dataset.replyPrefix||'')){$('messageZoomReplyHint').textContent='Enter a reply before sending.';input.focus();return;}
-  // Byte limits come from the radio; demo mode has none (the bottom composer behaves the same).
-  if(live && messageBytes(destination,original).over)return;
+  if(!text || !readerHasReplyText(original,input.dataset.replyPrefix||'')){input.focus();return;}
+  // Byte limits come from the radio, which splits long replies; demo mode has none (the bottom composer behaves the same).
+  if(live && !splitMessage(text,messageByteLimit(destination)).length)return;
   zoomReplySending=true;syncMessageZoomReplyHint();
   try{
-    if(live)await action('send',{destination,text});
+    if(live)await sendMessageParts(destination,text,sendProgress(destination));
     else{const atLatest=start+span>=latest-1 && start<=latest;data.push([destination,latest++,'You',text]);if(atLatest)start=latest+span*.18-span;timeline();}
-    if(timelineReplyDrafts.get(key)===original)timelineReplyDrafts.delete(key);
-    if(zoomReplying && form.dataset.replyKey===key){input.value='';timelineReplyDrafts.delete(key);closeMessageZoomReply();}
+    if(drafts.get(key)===original)drafts.delete(key);
+    if(same()){input.value='';drafts.delete(key);closeMessageZoomReply();}
     if(live)await refresh();
   }catch(err){
-    if(zoomReplying && form.dataset.replyKey===key){input.setCustomValidity(err.message||'Unable to send');input.reportValidity();$('messageZoomReplyHint').textContent=err.message||'Unable to send';}
+    if(err.unsent && drafts.get(key)===original)drafts.set(key,err.unsent);
+    if(err.unsent && same() && input.value===original){input.value=err.unsent;resizeMessageZoomReply();}
+    if(same()){input.setCustomValidity(err.message||'Unable to send');input.reportValidity();}
     else{const notice=$('timelineNotice');notice.textContent=err.message||'Unable to send';notice.hidden=false;}
   }finally{zoomReplySending=false;syncMessageZoomReplyHint();}
 }
@@ -2490,14 +2961,11 @@ function syncMessageZoomViewport(){
 window.visualViewport?.addEventListener('resize',syncMessageZoomViewport);
 window.visualViewport?.addEventListener('scroll',syncMessageZoomViewport);
 $('messageZoomReplyInput').addEventListener('focus',()=>setTimeout(syncMessageZoomViewport,0));
-$('messageZoomReplyCancel').onclick=()=>closeMessageZoomReply();
 $('messageZoomReplyInput').addEventListener('input',e=>{
   e.target.setCustomValidity('');
-  const form=$('messageZoomReply');if(form.dataset.replyKey!==undefined)timelineReplyDrafts.set(form.dataset.replyKey,e.target.value);
+  const {drafts,key}=zoomDraftStore();if(key!==undefined)drafts.set(key,e.target.value);
   resizeMessageZoomReply();
 });
-$('messageZoomReplyInput').addEventListener('input',e=>{if(live && !e.isComposing && limitMessageInput(e.target,Number($('messageZoomReply').dataset.destination)))resizeMessageZoomReply();});
-$('messageZoomReplyInput').addEventListener('compositionend',e=>{if(live)limitMessageInput(e.target,Number($('messageZoomReply').dataset.destination));});
 $('messageZoomReplyInput').addEventListener('keydown',e=>{if(e.key!=='Escape' && window.handleComposerShortcut)window.handleComposerShortcut(e,'reply',sendMessageZoomReply,()=>closeMessageZoomReply());});
 $('messageZoomPrevious').onclick=()=>navigateMessageZoom(-1);
 $('messageZoomNext').onclick=()=>navigateMessageZoom(1);
@@ -2505,7 +2973,7 @@ $('messageZoomNext').onclick=()=>navigateMessageZoom(1);
 let zoomKeyHandled=false;
 $('messageZoomDialog').addEventListener('cancel',e=>{e.preventDefault();if(!zoomKeyHandled)dismissMessageZoom();});
 // The dialog and its stage are transparent and fill the window, so a click on either is a click off the bubble.
-$('messageZoomDialog').addEventListener('click',e=>{if(e.target===$('messageZoomDialog')||e.target.classList.contains('message-zoom-stage'))(zoomReplying?closeMessageZoomReply():closeMessageZoom());});
+$('messageZoomDialog').addEventListener('click',e=>{if(zoomOpenedByPress){zoomOpenedByPress=false;return;}if(e.target===$('messageZoomDialog')||e.target.classList.contains('message-zoom-stage'))(zoomReplying?closeMessageZoomReply():closeMessageZoom());});
 // Previous, next and close use the configurable message shortcuts (Arrow keys and Escape by default).
 $('messageZoomDialog').addEventListener('keydown',e=>{
   const handled=window.handleReaderShortcut?window.handleReaderShortcut(e):(e.key==='Escape'?(dismissMessageZoom(),true):false);
@@ -2543,6 +3011,7 @@ function keepActionsBubbleOnScreen(bubble){
   const dx=over(rect.left,rect.right,width),dy=over(rect.top,rect.bottom,height);
   if(dx)bubble.style.left=`${left+dx}px`;if(dy)bubble.style.top=`${top+dy}px`;
 }
+function markTimelineComposerLength(){const box=$('timelineComposeBubble');markMessageLength(box,Number(box.dataset.destination),$('timelineComposeInput').value);}
 function resizeMessageBubble(input){
   input.style.height='auto';
   const borders=input.offsetHeight-input.clientHeight,limit=Math.max(32,(window.innerHeight||0)-16),height=input.scrollHeight+borders;
@@ -2560,11 +3029,7 @@ messageActionReply.onclick=()=>{
 function styleTimelineComposer(destination,bubble) { styleAsOutgoingMessage(destination,bubble,[...outgoingLook,'width']); }
 // Copy the look of a message we send to `destination` (a hidden sample clip in its lane), so what we type matches what appears after sending.
 function styleAsOutgoingMessage(destination,bubble,properties) {
-  const kind=trackKind(destination),key=trackKey(kind,destination);
-  const row=[...$('board').querySelectorAll('.row[data-track-key]')].find(r=>r.dataset?.trackKey===key);
-  const lane=row?.querySelector('.lane');if(!lane)return false;
-  const sample=document.createElement('button');sample.type='button';sample.className='clip';
-  sample.style.visibility='hidden';sample.style.pointerEvents='none';
+  const kind=trackKind(destination),sample=messageSampleClip(kind,destination),lane=sample?.lane;if(!lane)return false;
   setSenderBubbleColor(sample.style,kind,[destination,0,'You','',null,null,null,true],contactPreferenceIds.get(destination));
   lane.append(sample);
   const appearance=getComputedStyle(sample);
@@ -2586,11 +3051,11 @@ function closeTimelineComposer(){saveTimelineComposerDraft();$('timelineComposeB
 async function sendTimelineComposer(){
   const bubble=$('timelineComposeBubble'),input=$('timelineComposeInput'),original=input.value,text=original.trim(),destination=bubble.dataset.destination,replyKey=bubble.dataset.replyKey;
   if(!text||input.dataset.sending||!readerHasReplyText(original,input.dataset.replyPrefix||''))return;
-  if(messageBytes(Number(destination),original).over)return;
+  if(!splitMessage(text,messageByteLimit(Number(destination))).length)return;
   saveTimelineComposerDraft();
   input.dataset.sending='1';
-  try{await action('send',{destination:Number(destination),text});const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.delete(key);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){bubble.hidden=true;input.value='';}await refresh();}
-  catch(err){const error=err.message||'Unable to send';if(!bubble.hidden && bubble.dataset.destination===destination){input.setCustomValidity(error);input.reportValidity();}else{const notice=$('timelineNotice');notice.textContent=error;notice.hidden=false;}}
+  try{await sendMessageParts(Number(destination),text,sendProgress(Number(destination)));const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.delete(key);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){bubble.hidden=true;input.value='';}await refresh();}
+  catch(err){const error=err.message||'Unable to send';if(err.unsent){const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.set(key,err.unsent);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){input.value=err.unsent;resizeMessageBubble(input);}}if(!bubble.hidden && bubble.dataset.destination===destination){input.setCustomValidity(error);input.reportValidity();}else{const notice=$('timelineNotice');notice.textContent=error;notice.hidden=false;}}
   finally{delete input.dataset.sending;}
 }
 function openTimelineComposer(channelId=activeChannel,point=null,reply=null) {
@@ -2603,7 +3068,7 @@ function openTimelineComposer(channelId=activeChannel,point=null,reply=null) {
     input.placeholder=reply?'Reply…':'Message…';input.setAttribute('aria-label',reply?'Reply message':'Timeline message');
     styleTimelineComposer(activeChannel,bubble);
     bubble.hidden=false;
-    input.value=reply?(timelineReplyDrafts.has(reply.draftKey)?timelineReplyDrafts.get(reply.draftKey):reply.text):(timelineComposerDrafts.get(bubble.dataset.destination)||'');input.setCustomValidity('');limitMessageInput(input,activeChannel);resizeMessageBubble(input);
+    input.value=reply?(timelineReplyDrafts.has(reply.draftKey)?timelineReplyDrafts.get(reply.draftKey):reply.text):(timelineComposerDrafts.get(bubble.dataset.destination)||'');input.setCustomValidity('');markTimelineComposerLength();resizeMessageBubble(input);
     bubble.style.left=`${Math.max(8,Math.min(window.innerWidth-(bubble.offsetWidth||300)-8,point.clientX+8))}px`;
     bubble.style.top=`${Math.max(8,Math.min(window.innerHeight-(bubble.offsetHeight||70)-8,point.clientY+8))}px`;
     input.focus();input.setSelectionRange(input.value.length,input.value.length);
@@ -2614,8 +3079,7 @@ function openTimelineComposer(channelId=activeChannel,point=null,reply=null) {
   syncComposer();
   $('draft').focus();
 }
-$('timelineComposeInput').addEventListener('input',e=>{saveTimelineComposerDraft();e.target.setCustomValidity('');resizeMessageBubble(e.target);keepTimelineComposerVisible($('timelineComposeBubble'),window.innerHeight);});
-limitMessageInputOn($('timelineComposeInput'),()=>Number($('timelineComposeBubble').dataset.destination));
+$('timelineComposeInput').addEventListener('input',e=>{saveTimelineComposerDraft();e.target.setCustomValidity('');markTimelineComposerLength();resizeMessageBubble(e.target);keepTimelineComposerVisible($('timelineComposeBubble'),window.innerHeight);});
 $('timelineComposeInput').addEventListener('keydown',e=>{if(window.handleComposerShortcut)window.handleComposerShortcut(e,'compose',sendTimelineComposer,closeTimelineComposer);});
 // The floating actions, message and reply boxes close when the user presses anywhere else or scrolls.
 // Pointer-down (in the capture phase) is used rather than click: the timeline's own pointer
@@ -2628,6 +3092,9 @@ function dismissFloatingBoxes(event,{scrolling=false}={}){
 }
 document.addEventListener('pointerdown',e=>dismissFloatingBoxes(e),true);
 for(const type of ['wheel','touchmove'])document.addEventListener(type,e=>dismissFloatingBoxes(e,{scrolling:true}),{capture:true,passive:true});
+// When a tap happened, from the event rather than the clock: the first tap of a double tap can redraw the timeline,
+// and on a slow device that redraw delays the second tap's handler past the double-tap window.
+const tapTime=e=>e&&e.timeStamp>0?e.timeStamp:performance.now();
 function handleTimelineBackgroundClick(lane,event) {
   const time=start+Math.max(0,Math.min(1,(event.clientX-lane.getBoundingClientRect().left)/lane.clientWidth))*span;
   setRulerPosition(time);
@@ -2636,7 +3103,7 @@ function previewTrackResize(state,lines) {
   const row=state.row,groupBar=state.kind==='group'?row.querySelector('.track-group-bar'):null,lane=groupBar||row.querySelector('.lane');
   const mobile=lastTrackMobile??window.matchMedia('(max-width:580px)').matches;
   const height=groupBar?trackHeightForLines(lines,mobile):focusedTrackKey?Math.max(trackHeightForLines(lines,mobile),$('board').clientHeight-($('board').querySelector('.row:first-child')?.offsetHeight||40)-2):trackHeightForLines(lines,mobile);
-  if(groupBar){groupBar.style.height=groupBar.style.minHeight=`${height+2}px`;}
+  if(groupBar){groupBar.style.height=groupBar.style.minHeight=`${height+2}px`;row.style.setProperty('--group-bar-height',groupBar.style.height);}
   else{row.style.height=`${height}px`;row.style.minHeight=`${height}px`;}
   lane.style.setProperty('--track-row-height',`${height}px`);
   const clips=[...lane.querySelectorAll('.clip')],stacks=clips.map(clip=>Number(clip.dataset.stack)||0);
@@ -2665,12 +3132,36 @@ function previewTrackResize(state,lines) {
 // menu and text selection out of the way. A mouse right-click keeps the normal menu.
 let boardPointerType='mouse';
 board.addEventListener('pointerdown',e=>{boardPointerType=e.pointerType;},true);
-board.addEventListener('contextmenu',e=>{if(boardPointerType!=='mouse' && e.target.closest?.('.lane,.clip,.track-reorder,.track-resize-edge') && !e.target.closest('input,textarea,select,a'))e.preventDefault();});
-board.addEventListener('selectstart',e=>{const node=e.target?.nodeType===3?e.target.parentElement:e.target;if(node?.closest?.('.lane,.clip'))e.preventDefault();});
+board.addEventListener('contextmenu',e=>{if(boardPointerType!=='mouse' && e.target.closest?.('.lane,.track-group-bar,.clip,.track-reorder,.track-resize-edge') && !e.target.closest('input,textarea,select,a'))e.preventDefault();});
+board.addEventListener('selectstart',e=>{const node=e.target?.nodeType===3?e.target.parentElement:e.target;if(node?.closest?.('.lane,.track-group-bar,.clip'))e.preventDefault();});
 // Two-finger pinch on the timeline changes the time scale. The time under the fingers' midpoint
 // stays under it, so a pinch can also pan; Live and Follow keep running and only the scale changes.
+// Spreading or closing the fingers vertically instead changes the height of the track (or closed
+// group) under them, a line at a time as the gap between the fingers grows or shrinks, like its
+// resize edge. Which one a pinch does is decided by how the fingers first move, and then kept.
 // A pinch replaces any one-finger drag, hold or tap that its first finger started.
 const timelineTouches=new Map();let timelinePinch=null,cancellingPinchHolds=false;
+const PINCH_AXIS_SLOP=12;
+// 'height' when the fingers' vertical gap has changed more than their horizontal gap, 'time' for a
+// horizontal pinch or a two-finger slide, or null while they have barely moved.
+function timelinePinchAxis(pinch,{gapX,gapY,mid,midY}) {
+  const spreadX=Math.abs(gapX-pinch.gapX),spreadY=Math.abs(gapY-pinch.gapY),slide=Math.hypot(mid-pinch.mid,midY-pinch.midY);
+  if(Math.max(spreadX,spreadY,slide)<PINCH_AXIS_SLOP) return null;
+  return pinch.height && spreadY>spreadX && spreadY>=PINCH_AXIS_SLOP ? 'height' : 'time';
+}
+// What a vertical pinch on this row resizes: a track, or a closed group's bar (an open group's bar is always one line).
+function pinchHeightTarget(row) {
+  if(row?.dataset.trackGroupRow) {
+    const groupId=row.dataset.trackGroupRow,group=trackGroupById(groupId);
+    if(!group || !row.classList.contains('collapsed')) return null;
+    const lines=trackGroupHeightLines(group);
+    return {row,kind:'group',groupId,startLines:lines,currentLines:lines};
+  }
+  const [kind,rawId]=String(row?.dataset.trackKey||'').split(':');
+  if(!['channel','dm','room'].includes(kind)) return null;
+  const lines=getTrackHeightLines(kind,Number(rawId));
+  return {row,kind,trackId:Number(rawId),startLines:lines,currentLines:lines};
+}
 function pinchTimeScale(pinch,distance,midX) {
   const next=Math.max(MIN_TIME_SPAN,Math.min(MAX_TIME_SPAN,pinch.span*pinch.distance/Math.max(1,distance)));
   const fraction=Math.max(0,Math.min(1,(midX-pinch.laneLeft)/pinch.width));
@@ -2678,7 +3169,7 @@ function pinchTimeScale(pinch,distance,midX) {
 }
 function timelinePinchGeometry() {
   const [a,b]=[...timelineTouches.values()];
-  return {distance:Math.hypot(b.x-a.x,b.y-a.y),mid:(a.x+b.x)/2};
+  return {distance:Math.hypot(b.x-a.x,b.y-a.y),mid:(a.x+b.x)/2,midY:(a.y+b.y)/2,gapX:Math.abs(b.x-a.x),gapY:Math.abs(b.y-a.y)};
 }
 function cancelDragForPinch() {
   if(!drag) return;
@@ -2688,7 +3179,7 @@ function cancelDragForPinch() {
 }
 board.addEventListener('pointerdown',e=>{
   if(e.pointerType!=='touch') return;
-  const lane=e.target.closest?.('.lane');
+  const lane=e.target.closest?.(timelineLanes);
   if(!lane) return;
   // A primary touch means no other finger is down. Forget any finger whose lift never reached the
   // board (some browsers drop it when a dialog opens over the finger), or this touch would pinch.
@@ -2701,9 +3192,11 @@ board.addEventListener('pointerdown',e=>{
   e.preventDefault();e.stopPropagation();
   cancelDragForPinch();
   // The first finger may have started a message hold: cancel it like a lifted finger would.
-  const rect=lane.getBoundingClientRect(),width=lane.clientWidth||rect.width,{distance,mid}=timelinePinchGeometry();
+  const rect=lane.getBoundingClientRect(),width=lane.clientWidth||rect.width,{distance,mid,midY,gapX,gapY}=timelinePinchGeometry();
   if(!width) {timelinePinch=null;return;}
-  timelinePinch={distance:Math.max(1,distance),span,laneLeft:rect.left,width,anchor:start+(mid-rect.left)/width*span,frame:0,moved:false};
+  // The row between the fingers is the one a vertical pinch resizes; the fingers may rest on the rows either side.
+  const rows='.row[data-track-key],.row[data-track-group-row]',height=pinchHeightTarget(document.elementFromPoint(mid,midY)?.closest?.(rows)||lane.closest(rows));
+  timelinePinch={distance:Math.max(1,distance),span,laneLeft:rect.left,width,anchor:start+(mid-rect.left)/width*span,frame:0,moved:false,axis:null,mid,midY,gapX,gapY,height};
   board.setPointerCapture(e.pointerId);
   // The first finger may have started a message hold: cancel it like a lifted finger would.
   cancellingPinchHolds=true;
@@ -2716,8 +3209,17 @@ board.addEventListener('pointermove',e=>{
   touch.x=e.clientX;touch.y=e.clientY;
   if(!timelinePinch || timelineTouches.size<2) return;
   e.preventDefault();e.stopPropagation();
-  const {distance,mid}=timelinePinchGeometry(),next=pinchTimeScale(timelinePinch,distance,mid);
+  const geometry=timelinePinchGeometry();
+  timelinePinch.axis||=timelinePinchAxis(timelinePinch,geometry);
+  if(!timelinePinch.axis) return;
   timelinePinch.moved=true;
+  if(timelinePinch.axis==='height') {
+    const state=timelinePinch.height,mobile=lastTrackMobile??window.matchMedia('(max-width:580px)').matches;
+    const lines=trackHeightFromDrag(state.startLines,geometry.gapY-timelinePinch.gapY,trackHeightForLines(1,mobile));
+    if(lines!==state.currentLines) previewTrackResize(state,lines);
+    return;
+  }
+  const next=pinchTimeScale(timelinePinch,geometry.distance,geometry.mid);
   if(liveTrack || followLive) zoom(next.span,next.fraction);
   else {span=next.span;start=next.start;}
   if(!timelinePinch.frame) {
@@ -2733,6 +3235,14 @@ function endTimelineTouch(e) {
   if(timelineTouches.size>=2) return;
   const state=timelinePinch;timelinePinch=null;
   if(state.frame) cancelAnimationFrame(state.frame);
+  if(state.axis==='height') {
+    const resized=state.height;
+    if(resized.currentLines===resized.startLines) return;
+    if(e.type!=='pointerup') timeline();
+    else if(resized.kind==='group') setTrackGroupHeight(resized.groupId,resized.currentLines);
+    else setTrackHeight(resized.kind,resized.trackId,resized.currentLines);
+    return;
+  }
   if(state.moved) timeline();
 }
 for(const type of ['pointerup','pointercancel']) board.addEventListener(type,endTimelineTouch,true);
@@ -2740,9 +3250,9 @@ for(const type of ['pointerup','pointercancel']) board.addEventListener(type,end
 board.addEventListener('touchmove',e=>{if(timelinePinch && e.touches.length>1 && e.cancelable)e.preventDefault();},{passive:false});
 // Safari reports trackpad pinches as gesture events rather than ctrl+wheel.
 let gestureScale=1;
-board.addEventListener('gesturestart',e=>{if(!e.target.closest?.('.lane'))return;e.preventDefault();gestureScale=1;});
+board.addEventListener('gesturestart',e=>{if(!e.target.closest?.(timelineLanes))return;e.preventDefault();gestureScale=1;});
 board.addEventListener('gesturechange',e=>{
-  const lane=e.target.closest?.('.lane');
+  const lane=e.target.closest?.(timelineLanes);
   if(!lane || !(e.scale>0)) return;
   e.preventDefault();
   const r=lane.getBoundingClientRect();
@@ -2775,7 +3285,7 @@ board.addEventListener('pointerdown', e => {
     reorderDrag={id:e.pointerId,row,handle,startY:e.clientY,initial:timelineDomTrackOrder(board),elements:row.dataset.trackGroupRow?reorderBlockElements(board,row):[row],moved:false};
     board.setPointerCapture(e.pointerId);return;
   }
-  const lane = e.target.closest('.lane');
+  const lane = e.target.closest(timelineLanes);
   if (!lane || e.target.closest('button') || e.button !== 0 || drag || reorderDrag || trackResize) return;
   if(isCueGrab(lane,e)) {
     e.preventDefault();
@@ -2851,7 +3361,7 @@ board.addEventListener('pointermove', e => {
     return;
   }
   if(drag?.id!==e.pointerId) {
-    if(!drag && !reorderDrag && !trackResize && e.pointerType==='mouse') board.classList[isCueGrab(e.target.closest?.('.lane'),e)?'add':'remove']('cue-hover');
+    if(!drag && !reorderDrag && !trackResize && e.pointerType==='mouse') board.classList[isCueGrab(e.target.closest?.(timelineLanes),e)?'add':'remove']('cue-hover');
     return;
   }
   const delta = e.clientX - drag.x;
@@ -2950,24 +3460,40 @@ function endDrag(e) {
   // Live frames only move the bubbles already drawn; redraw so ones the drag brought into view appear.
   if(liveTrack && drag.moved) timeline();
   if (e.type === 'pointerup' && !drag.moved && !drag.liveMarker) {
-    if(drag.channel !== undefined) {
-      const tap={key:drag.trackKey,x:e.clientX,y:e.clientY,time:performance.now()};
+    // A group bar answers taps as a track's lane does: one selects it, two on empty space focus it (three focus at
+    // once). Only the lanes that are neither, such as the ruler, move the cue. Taps are timed here: touch
+    // browsers do not count them.
+    const groupId=drag.channel===undefined && drag.lane?.classList.contains('track-group-bar') ? drag.lane.closest('.row[data-track-group-row]')?.dataset.trackGroupRow : undefined;
+    if(drag.channel!==undefined || groupId) {
+      const tap={key:groupId?`group:${groupId}`:drag.trackKey,x:e.clientX,y:e.clientY,time:tapTime(e)};
       const same=lastTrackTap && tap.key && lastTrackTap.key===tap.key && tap.time-lastTrackTap.time<500 && Math.hypot(tap.x-lastTrackTap.x,tap.y-lastTrackTap.y)<20;
       if(!same && trackTapTimer){clearTimeout(trackTapTimer);trackTapTimer=0;}
       tap.count=same?lastTrackTap.count+1:1;
       lastTrackTap=tap.count===3?null:tap;
-      if(tap.count===3) {
+      if(trackClickAction==='compose' && drag.channel!==undefined && !drag.hasClip) {
+        // Settings can make a click on an empty part of a track write to it: once for the floating text bubble at
+        // that point, twice for the large one. The single click waits to see whether a second one follows.
+        const channelId=Number(drag.channel),point={clientX:e.clientX,clientY:e.clientY};
+        if(trackTapTimer){clearTimeout(trackTapTimer);trackTapTimer=0;}
+        if(tap.count>=2){lastTrackTap=null;openMessageZoomCompose(channelId);zoomOpenedByPress=true;}
+        else {
+          selectTrack(channelId);
+          trackTapTimer=setTimeout(()=>{trackTapTimer=0;openTimelineComposer(channelId,point);},300);
+        }
+      } else if(tap.count===3) {
         if(trackTapTimer){clearTimeout(trackTapTimer);trackTapTimer=0;}
         const key=tap.key; drag=undefined; toggleTrackFocus(key);
       } else {
-        if(tap.count===2 && !drag.hasClip && doubleClickEnabled){
+        if(tap.count===2 && !drag.hasClip){
           const key=tap.key;
           trackTapTimer=setTimeout(()=>{trackTapTimer=0;lastTrackTap=null;toggleTrackFocus(key);},500);
         }
-        selectTrack(Number(drag.channel));
+        if(groupId)selectTrackGroup(groupId);else selectTrack(Number(drag.channel));
       }
     }
-    else handleTimelineBackgroundClick(drag.lane,e);
+    else {
+      handleTimelineBackgroundClick(drag.lane,e);
+    }
   }
   drag = undefined;
   board.classList.remove('dragging');
@@ -2992,7 +3518,9 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape' && !e.defaultPrevented && !$('messageActionsBubble').hidden){closeMessageActionsBubble();e.preventDefault();return;}
   if(e.key==='Escape' && !e.defaultPrevented && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && exitFullscreenFromKeyboard()) e.preventDefault();
 });
-view('timeline');
+view(startView(location.search,localStorage));
+// Drop ?view= from the address once used, so a later refresh returns to whichever view is in use then.
+if(new URLSearchParams(location.search).has('view')){const params=new URLSearchParams(location.search);params.delete('view');const rest=params.toString();try{history.replaceState(null,'',location.pathname+(rest?`?${rest}`:'')+location.hash);}catch{}}
 
 async function action(op, fields={}) {
   const response = await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...fields})});
@@ -3023,11 +3551,12 @@ async function refresh() {
       }
     } catch(err) { throw abort.signal.aborted ? Error('Radio server not responding; retrying') : err; }
     finally { clearTimeout(timer); }
-    if (!live) { live=true; latest=Math.floor(Date.now()/1000); start=latest-span*.82; selected=null; closeMessageZoom(); drafts.fill(''); }
+    if (!live) { live=true; latest=Math.floor(Date.now()/1000); start=latest-span*.82; selected=null; closeMessageZoom(); drafts.fill(''); refreshServerProfiles(); }
     $('liveToggle').disabled=!live;
     const channelNotice=state.connection==='Connected' && state.channelSyncReady===false ? ' · verifying channels; message sync paused' : '';
     setConnectionIndicator(state.connection+channelNotice, state.connection==='Connected' && !channelNotice, channelNotice ? 'Waiting for radio channel verification; retrying automatically before fetching messages.' : '');
     $('connectionDetail').textContent=state.connection+channelNotice;
+    renderConnectionNow(state);
     $('forget').hidden=!state.remembered;
     radioReady=state.connection==='Connected' && !!state.radio;
     if(state.limits) byteLimits={...byteLimits,...state.limits}; else if(Number.isFinite(state.limit)) byteLimits.channel=state.limit;
@@ -3062,22 +3591,76 @@ async function refresh() {
         const refreshedZoom=data.find(m=>m[0]===priorZoom[0] && m[4]===priorZoom[4]);
         if(refreshedZoom) {zoomMessage=refreshedZoom;if(!zoomReplying)renderMessageZoom();} else if(!zoomReplying) closeMessageZoom();
       }
+      initialiseChatReadMarks();
+      restoreLastChat();
       if (!title(activeChannel)) activeChannel=state.channels[0]?.id ?? contacts.keys().next().value ?? 0;
       view(mode);
       signature=next;
     } else syncComposer();
     processChannelNotifications(state);
-  } catch(err) { channelAudioDetector.reset();radioReady=false; syncComposer(); setConnectionIndicator(err.message,false); $('connectionDetail').textContent=err.message; }
+  } catch(err) { channelAudioDetector.reset();radioReady=false; syncComposer(); setConnectionIndicator(err.message,false); $('connectionDetail').textContent=err.message; renderConnectionNow(null); }
   finally { refreshing=false; }
 }
 async function devices() {
   const response=await fetch('/api/devices'); if (!response.ok) return;
   const list=await response.json(), kind=$('transport').value, select=$('devices'), current=select.value;
   const rows=kind==='ble'?(list.ble||[]):list.serial;
-  select.replaceChildren(...rows.map(([id,name])=>{const o=element('option',name||id);o.value=id;return o;}));
-  if (rows.some(([id])=>id===current)) select.value=current;
+  const known=connectionFormDevice?.kind===kind?connectionFormDevice:null;
+  const options=known && !rows.some(([id])=>id===known.endpoint)?[...rows,[known.endpoint,`${known.name||known.endpoint} (${known.note})`]]:rows;
+  select.replaceChildren(...options.map(([id,name])=>{const o=element('option',name||id);o.value=id;return o;}));
+  if (known && !current) select.value=known.endpoint;
+  else if (options.some(([id])=>id===current)) select.value=current;
   if(kind==='ble' && list.scanError) $('radioError').textContent=list.scanError;
 }
+// Settings → Connection opens with what the service is connected to: the companion, how it is reached, its hardware,
+// radio and battery while connected, and otherwise why it is not and whether it will reconnect by itself.
+const LINK_KINDS={tcp:'Wi-Fi (TCP)',serial:'USB serial',ble:'Bluetooth LE'};
+function linkRoute(t){return t?`${LINK_KINDS[t.kind]||t.kind} · ${t.kind==='ble'&&t.name?`${t.name} (${t.endpoint})`:t.endpoint}`:'';}
+function linkName(t){return t?(t.kind==='ble'&&t.name)||t.endpoint:'';}
+function linkDuration(seconds){
+  const s=Math.max(0,Math.floor(seconds)),d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
+  return d?`${d} d ${h} h`:h?`${h} h ${m} min`:m?`${m} min`:`${s} s`;
+}
+const sameLink=(a,b)=>!!a&&!!b&&a.kind===b.kind&&a.endpoint===b.endpoint;
+// Rows of [label, value, class]: only what is known.
+function linkDetails(link,radio,now=Date.now()/1000){
+  const rows=[];if(link.status!=='Connected')return rows;
+  if(link.node)rows.push(['Public key',`${link.node.key.slice(0,16)}…`,'key',link.node.key]);
+  if(link.device){
+    if(link.device.model)rows.push(['Hardware',link.device.model]);
+    rows.push(['Firmware',[link.device.version,link.device.build&&`built ${link.device.build}`,`protocol ${link.device.protocol}`].filter(Boolean).join(' · ')]);
+  }
+  if(radio&&radio.frequency)rows.push(['Radio',`${(radio.frequency/1000).toFixed(3)} MHz · ${radio.bandwidth/1000} kHz · SF${radio.sf} · CR${radio.cr} · ${radio.power} dBm`]);
+  if(link.battery){const b=link.battery;rows.push(['Battery',`${(b.mv/1000).toFixed(2)} V${b.totalKb?` · storage ${b.usedKb} of ${b.totalKb} KB used`:''}`]);}
+  if(link.since)rows.push(['Connected for',linkDuration(now-link.since)]);
+  return rows;
+}
+function linkSummary(link){
+  const target=link.target,saved=link.saved;
+  if(link.status==='Connected')return {title:`Connected to ${link.node?.name||linkName(target)||'a companion'}`,route:linkRoute(target),
+    note:sameLink(target,saved)?'Saved: this service reconnects to it when it starts or the link drops.':'Not saved yet: it is saved once the companion has answered.'};
+  if(link.status==='Connecting')return {title:`Connecting to ${linkName(target)||'a companion'}…`,route:[linkRoute(target),link.detail].filter(Boolean).join(' · '),note:''};
+  const why=link.lastError?`The last connection closed: ${link.lastError}.`:'';
+  const next=saved?(link.autoReconnect?`Reconnecting to the saved companion (${linkName(saved)}) automatically every 10 seconds.`:`Saved companion: ${linkName(saved)}. Automatic reconnection is off until you press Connect.`):'No companion is saved. Choose one below and press Connect.';
+  return {title:'Not connected',route:target?`Last companion: ${linkRoute(target)}`:'',note:[why,next].filter(Boolean).join(' ')};
+}
+function renderConnectionNow(state){
+  const box=$('connectionNow');if(!box)return;
+  if(!state){box.dataset.status='Unavailable';$('connectionNowTitle').textContent='The Farscape service is not responding';$('connectionNowRoute').textContent='';$('connectionNowDetails').replaceChildren();$('connectionNowNote').textContent='Check that the service is running; this page retries every few seconds.';return;}
+  const link=state.link||{status:state.connection};const summary=linkSummary(link);
+  box.dataset.status=link.status;$('connectionNowTitle').textContent=summary.title;$('connectionNowRoute').textContent=summary.route;$('connectionNowNote').textContent=summary.note;
+  $('connectionNowDetails').replaceChildren(...linkDetails(link,state.radio).flatMap(([label,value,cls,title])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;if(cls)dd.className=cls;if(title)dd.title=title;return [dt,dd];}));
+}
+// Opening settings shows the current (or last) companion in the connect form too.
+function prefillConnectionForm(link){
+  const t=link?.target||link?.saved;if(!t||!LINK_KINDS[t.kind])return;
+  $('transport').value=t.kind;
+  if(t.kind==='tcp'){$('endpoint').value=t.endpoint;return;}
+  connectionFormDevice={...t,note:link.status==='Connected'&&link.target?'in use':'last used'};
+  if([...$('devices').options].some(o=>o.value===t.endpoint))$('devices').value=t.endpoint;
+}
+// The serial port or Bluetooth device in use, kept in the device list even when a scan does not report it.
+let connectionFormDevice=null;
 function transport() {
   const type=$('transport').value;
   $('endpointLabel').hidden=type!=='tcp'; $('devices').hidden=type==='tcp'; $('pinLabel').hidden=$('scan').hidden=type!=='ble';
@@ -3107,11 +3690,27 @@ async function updatePoll() {
     $('updateStatus').textContent=[data.state,data.message].filter(Boolean).join(': ') || 'Update status unavailable';
     $('updateCheck').disabled=busy;
     $('updateInstall').disabled=busy || !updateAvailable;
+    renderUpdateChanges(data);
   } catch(error) {
     updateAvailable=false;
     $('updateCheck').disabled=!!updateStarting && Date.now()<updateStarting.deadline;$('updateInstall').disabled=true;
     $('updateStatus').textContent=updateRestarting?'Service restarting or unavailable; reconnecting automatically…':`Update status unavailable: ${error.message || error}`;
   } finally { updateBusy=false; }
+}
+// The changelog entries the update worker found between the installed version and the newest one. Before installing
+// they are what the update brings; after, what it brought, until the next check finds nothing new.
+function renderUpdateChanges(data){
+  const sections=Array.isArray(data.changes)?data.changes.filter(s=>s && typeof s.title==='string' && Array.isArray(s.items) && s.items.length):[];
+  $('updateChanges').hidden=!sections.length;
+  if(!sections.length){$('updateChangesList').replaceChildren();return;}
+  const installedNow=data.changesFrom && data.installed && data.changesFrom!==data.installed;
+  $('updateChangesTitle').textContent=installedNow?'What changed in the update you installed':'What’s new since your version';
+  $('updateChangesList').replaceChildren(...sections.flatMap(section=>{
+    const heading=document.createElement('h4'),list=document.createElement('ul');
+    heading.textContent=section.title;
+    for(const item of section.items){const li=document.createElement('li');li.textContent=String(item);list.append(li);}
+    return [heading,list];
+  }));
 }
 async function updateAction(op) {
   if(updateBusy)return;
@@ -3135,16 +3734,185 @@ $('updateCheck').onclick=()=>updateAction('check-update');
 $('updateInstall').onclick=()=>updateAction('install-update');
 setInterval(()=>{if($('radio').open && $('radio').dataset.page==='updates')updatePoll();},2000);
 // End updates controller
-function hardwareSettingsPage(page) { return ['radio','device','advanced'].includes(page); }
+function hardwareSettingsPage(page) { return ['radio','device','contacts','advanced'].includes(page); }
 function selectSettingsPage(page) {
   if(hardwareSettingsPage(page) && !radioReady) page='connection';
   $('radio').dataset.page=page;
   if(page==='updates')updatePoll();
   if(page==='groups')renderTrackGroupSettings();
+  if(page==='display')refreshServerProfiles();
+  if(page==='contacts')loadContacts();
   for(const section of $('radio').querySelectorAll('[data-settings-page]')) section.hidden=section.dataset.settingsPage!==page;
   for(const tab of $('radioTabs').querySelectorAll('[data-settings-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.settingsTab===page));
 }
 for(const tab of $('radioTabs').querySelectorAll('[data-settings-tab]')) tab.onclick=()=>selectSettingsPage(tab.dataset.settingsTab);
+// Settings → Contacts: every contact on the radio (repeaters and sensors too), the nodes it heard advertising but did
+// not save, and the auto-add rules that decide which those are. Radio commands answer asynchronously, so the list is
+// read again shortly after each action, and every few seconds while the page is open.
+let contactsData=null,contactsSignature='',contactsLoading=false;
+const CONTACT_TYPES={companion:'Companion',repeater:'Repeater',room:'Room server',sensor:'Sensor',unknown:'Unknown'};
+const AUTO_ADD_TYPES=['companions','repeaters','room servers','sensors'];
+function heardAgo(seconds){
+  if(!seconds)return 'never heard';
+  const age=Math.max(0,Date.now()/1000-seconds);
+  return age<90?'heard just now':age<5400?`heard ${Math.round(age/60)} min ago`:age<129600?`heard ${Math.round(age/3600)} h ago`:`heard ${Math.round(age/86400)} days ago`;
+}
+function contactDetails(c){
+  return [CONTACT_TYPES[c.type]||'Unknown',c.hops===null?'route unknown (floods)':c.hops===0?'direct':`${c.hops} hop${c.hops===1?'':'s'}`,heardAgo(c.lastAdvert),`key ${c.key.slice(0,8)}`].join(' · ');
+}
+// What the radio does with a node it hears advertising, in words.
+function autoAddText(data){
+  if(data.manualAdd===false)return {limited:false,text:'The radio saves every node it hears advertising as a contact.'};
+  if(data.manualAdd===null || data.manualAdd===undefined)return {limited:false,text:''};
+  const config=data.autoadd?.config??0,hops=data.autoadd?.hops??0;
+  const types=AUTO_ADD_TYPES.filter((_,i)=>config&(1<<(i+1)));
+  const rule=types.length?`The radio only saves ${types.join(', ')}${hops?` heard within ${hops} hop${hops===1?'':'s'}`:''}; other nodes it hears are listed under Heard, not added.`:'The radio saves no new contacts by itself: nodes it hears are listed under Heard, not added.';
+  return {limited:true,text:`${rule} Change this under Auto-add settings.`};
+}
+function contactButton(label,onclick,title){const b=document.createElement('button');b.type='button';b.textContent=label;if(title)b.title=title;b.onclick=onclick;return b;}
+// Ticked rows on the Contacts page, by public key (or history key), kept across the page's periodic reloads.
+const contactSelection=new Set(),heardSelection=new Set(),historySelection=new Set();
+function selectBox(set,key,label,row){
+  const box=document.createElement('input');box.type='checkbox';box.className='contact-select';box.checked=set.has(key);box.setAttribute('aria-label',`Select ${label}`);
+  row.classList.toggle('selected',box.checked);
+  box.onchange=()=>{if(box.checked)set.add(key);else set.delete(key);row.classList.toggle('selected',box.checked);syncContactsBulk();};
+  return box;
+}
+const messageCount=n=>`${n} message${n===1?'':'s'}`,isOrAre=n=>n===1?'is':'are';
+function contactRow(c,heard){
+  const li=document.createElement('li'),main=document.createElement('div'),name=document.createElement('strong'),details=document.createElement('small'),actions=document.createElement('div');
+  li.className='contact-row';main.className='contact-main';actions.className='contact-actions';
+  name.textContent=c.name||c.key.slice(0,8);details.textContent=contactDetails(c);main.append(name,details);
+  if(heard){
+    actions.append(contactButton('Add',()=>contactAction('contact-add-heard',{key:c.key},`Adding ${c.name}…`)),contactButton('Dismiss',()=>contactAction('contact-dismiss',{key:c.key},'')));
+    li.append(selectBox(heardSelection,c.key,c.name,li),main,actions);return li;
+  }
+  const star=contactButton(c.favourite?'★':'☆',()=>contactAction('contact-favourite',{key:c.key,favourite:!c.favourite},''),'Favourite: the radio keeps favourites when it replaces old contacts');
+  star.className='contact-favourite';star.setAttribute('aria-pressed',String(c.favourite));star.setAttribute('aria-label',`Favourite ${c.name}`);
+  if(Number.isInteger(c.id))actions.append(contactButton('Show on timeline',()=>{$('radio').close();if(mode!=='timeline')view('timeline');showConversationTrack(c.id);}));
+  if(c.hops!==null)actions.append(contactButton('Reset route',()=>contactAction('contact-reset-path',{key:c.key},`Resetting the route to ${c.name}…`),'Forget the learned route; the next message floods to find a new one'));
+  if(c.messages)actions.append(contactButton('Delete history',async()=>{
+    if(await confirmRemoval({title:`Delete the messages with ${c.name}?`,text:`The ${messageCount(c.messages)} stored for ${c.name} ${isOrAre(c.messages)} deleted from this service, for every browser using it. ${c.name} stays a contact. This cannot be undone.`,action:'Delete history'}))
+      contactAction('clear-history',{key:c.key,confirm:'CLEAR'},`Deleting the messages with ${c.name}…`);
+  },`Delete the ${messageCount(c.messages)} stored for this conversation`));
+  actions.append(contactButton('Remove',async()=>{
+    const answer=await confirmRemoval({title:`Remove ${c.name}?`,text:`${c.name} is removed from the radio's contacts. It can be added again when it next advertises.`,history:c.messages?`Also delete the ${messageCount(c.messages)} stored for ${c.name}`:null});
+    if(answer)contactAction('contact-delete',{key:c.key,confirm:'REMOVE',clearHistory:answer.clearHistory},`Removing ${c.name}…`);
+  }));
+  li.append(selectBox(contactSelection,c.key,c.name,li),star,main,actions);return li;
+}
+function historyRow(h){
+  const li=document.createElement('li'),main=document.createElement('div'),name=document.createElement('strong'),details=document.createElement('small'),preview=document.createElement('small'),actions=document.createElement('div');
+  li.className='contact-row';main.className='contact-main';actions.className='contact-actions';preview.className='contact-preview';
+  name.textContent=h.name;
+  details.textContent=[h.kind==='channel'?'Removed channel':'Removed contact',messageCount(h.messages),h.last?`last ${new Date(h.last*1000).toLocaleString()}`:''].filter(Boolean).join(' · ');
+  preview.textContent=h.preview||'';main.append(name,details,preview);
+  actions.append(contactButton('Delete history',async()=>{
+    if(await confirmRemoval({title:`Delete the history of ${h.name}?`,text:`The ${messageCount(h.messages)} kept from ${h.name} ${isOrAre(h.messages)} deleted from this service, for every browser using it. This cannot be undone.`,action:'Delete history'}))
+      contactAction('clear-history',{history:h.history,confirm:'CLEAR'},`Deleting the history of ${h.name}…`);
+  }));
+  li.append(selectBox(historySelection,h.history,h.name,li),main,actions);return li;
+}
+let contactsShown=[];
+// Every contact the filters show is the target of "Select all shown"; the bulk buttons act on what is ticked.
+function syncContactsBulk(){
+  const data=contactsData;if(!data)return;
+  const sync=(set,shown,box,label,noun,buttons)=>{
+    const ticked=shown.filter(k=>set.has(k)).length;
+    box.checked=!!shown.length && ticked===shown.length;box.indeterminate=ticked>0 && ticked<shown.length;box.disabled=!shown.length;
+    label.textContent=set.size?`${set.size} selected`:noun;
+    for(const b of buttons)b.disabled=!set.size;
+  };
+  sync(contactSelection,contactsShown.map(c=>c.key),$('contactsSelectAll'),$('contactsSelected'),'Select all shown',['contactsBulkFavourite','contactsBulkUnfavourite','contactsBulkResetRoute','contactsBulkClearHistory','contactsBulkRemove'].map($));
+  sync(heardSelection,data.heard.map(c=>c.key),$('contactsHeardSelectAll'),$('contactsHeardSelected'),'Select all',[$('contactsHeardAddSelected'),$('contactsHeardDismissSelected')]);
+  sync(historySelection,(data.histories||[]).map(h=>h.history),$('contactsHistoriesSelectAll'),$('contactsHistoriesSelected'),'Select all',[$('contactsHistoriesDeleteSelected')]);
+}
+// Ticked keys that are gone from the radio (or the lists) are dropped, so a bulk change never reaches them.
+function pruneSelection(set,keys){const present=new Set(keys);for(const k of [...set])if(!present.has(k))set.delete(k);}
+function renderContacts(){
+  const data=contactsData;if(!data)return;
+  const query=$('contactsSearch').value.trim().toLowerCase(),type=$('contactsType').value,sort=$('contactsSort').value;
+  const count=data.contacts.length,histories=data.histories||[];
+  pruneSelection(contactSelection,data.contacts.map(c=>c.key));pruneSelection(heardSelection,data.heard.map(c=>c.key));pruneSelection(historySelection,histories.map(h=>h.history));
+  $('contactsSummary').textContent=data.connected?`${count} contact${count===1?'':'s'} on the radio${data.max?` (room for ${data.max})`:''}.${data.max && count>=data.max?(data.manualAdd && data.autoadd && data.autoadd.config&1?' The list is full: new contacts replace the oldest non-favourites.':' The list is full: the radio cannot save new contacts until some are removed.'):''}`:'Connect a companion to manage its contacts.';
+  const rule=autoAddText(data);$('contactsAutoAdd').textContent=rule.text;$('contactsAutoAdd').hidden=!rule.text;$('contactsAutoAdd').classList.toggle('limited',rule.limited);
+  $('contactsHeard').hidden=!data.heard.length;
+  $('contactsHeardTitle').textContent=`Heard, not added (${data.heard.length})`;
+  $('contactsHeardList').replaceChildren(...data.heard.map(c=>contactRow(c,true)));
+  const shown=contactsShown=data.contacts.filter(c=>(!type || (type==='favourite'?c.favourite:c.type===type)) && (!query || c.name.toLowerCase().includes(query) || c.key.startsWith(query)))
+    .sort((a,b)=>sort==='heard'?b.lastAdvert-a.lastAdvert:sort==='favourite'&&a.favourite!==b.favourite?(a.favourite?-1:1):a.name.localeCompare(b.name,undefined,{sensitivity:'base'}));
+  $('contactsBulk').hidden=!count;
+  $('contactsList').replaceChildren(...shown.map(c=>contactRow(c,false)));
+  if(!shown.length){const li=document.createElement('li');li.className='contact-row muted';li.textContent=count?'No contacts match.':'No contacts on the radio yet.';$('contactsList').append(li);}
+  $('contactsHistories').hidden=!histories.length;
+  $('contactsHistoriesTitle').textContent=`History of removed conversations (${histories.length})`;
+  $('contactsHistoriesList').replaceChildren(...histories.map(historyRow));
+  syncContactsBulk();
+}
+async function loadContacts(){
+  if(contactsLoading)return;contactsLoading=true;
+  try{
+    const response=await fetch('/api/contacts',{cache:'no-store'});if(!response.ok)throw Error(`HTTP ${response.status}`);
+    const text=await response.text();
+    if(text!==contactsSignature){contactsSignature=text;contactsData=JSON.parse(text);renderContacts();}
+  }catch(err){$('contactsStatus').textContent=`Could not read the contacts: ${err.message||err}`;}
+  finally{contactsLoading=false;}
+}
+async function contactAction(op,fields,pending){
+  if(pending)$('contactsStatus').textContent=pending;
+  try{await action(op,fields);}catch(err){$('contactsStatus').textContent=err.message||String(err);return;}
+  if(pending)$('contactsStatus').textContent='';
+  loadContacts();setTimeout(loadContacts,800);setTimeout(loadContacts,2500);
+}
+setInterval(()=>{if($('radio').open && $('radio').dataset.page==='contacts')loadContacts();},5000);
+for(const id of ['contactsSearch','contactsType','contactsSort'])$(id).addEventListener(id==='contactsSearch'?'input':'change',renderContacts);
+$('contactsReload').onclick=()=>contactAction('refresh-contacts',{},'Reading the contacts from the radio…');
+// "Select all" ticks every row it covers, or clears them when they are all ticked already.
+function selectAllRows(set,keys,on){for(const k of keys){if(on)set.add(k);else set.delete(k);}renderContacts();}
+$('contactsSelectAll').onchange=()=>selectAllRows(contactSelection,contactsShown.map(c=>c.key),$('contactsSelectAll').checked);
+$('contactsHeardSelectAll').onchange=()=>selectAllRows(heardSelection,(contactsData?.heard||[]).map(c=>c.key),$('contactsHeardSelectAll').checked);
+$('contactsHistoriesSelectAll').onchange=()=>selectAllRows(historySelection,(contactsData?.histories||[]).map(h=>h.history),$('contactsHistoriesSelectAll').checked);
+// One request changes every ticked contact; the server skips those a change does not apply to.
+async function bulkContactChange(change,set,pending,fields={}){
+  const keys=[...set];if(!keys.length)return;
+  $('contactsStatus').textContent=pending;
+  try{
+    const result=await action('contact-bulk',{change,keys,...fields});
+    const changed=result.changed??keys.length,skipped=keys.length-changed;
+    $('contactsStatus').textContent=`${changed} of ${keys.length} ${change==='add'||change==='dismiss'?'node':'contact'}${keys.length===1?'':'s'} changed${skipped?` (${skipped} needed no change)`:''}.`;
+    if(change==='remove'||change==='add'||change==='dismiss')set.clear();
+  }catch(err){$('contactsStatus').textContent=err.message||String(err);return;}
+  loadContacts();setTimeout(loadContacts,800);setTimeout(loadContacts,2500);setTimeout(loadContacts,6000);
+}
+const selectedContacts=()=>(contactsData?.contacts||[]).filter(c=>contactSelection.has(c.key));
+$('contactsBulkFavourite').onclick=()=>bulkContactChange('favourite',contactSelection,'Marking the selected contacts as favourites…');
+$('contactsBulkUnfavourite').onclick=()=>bulkContactChange('unfavourite',contactSelection,'Removing the selected contacts from favourites…');
+$('contactsBulkResetRoute').onclick=()=>bulkContactChange('reset-route',contactSelection,'Resetting the routes of the selected contacts…');
+$('contactsBulkClearHistory').onclick=async()=>{
+  const picked=selectedContacts(),messages=picked.reduce((n,c)=>n+(c.messages||0),0);if(!picked.length)return;
+  if(await confirmRemoval({title:`Delete the messages of ${picked.length} contact${picked.length===1?'':'s'}?`,text:`${messages?`The ${messageCount(messages)}`:'Any messages'} stored for the selected contacts ${isOrAre(messages||2)} deleted from this service, for every browser using it. They stay contacts. This cannot be undone.`,action:'Delete history'}))
+    bulkContactChange('clear-history',contactSelection,'Deleting the selected contacts’ messages…',{confirm:'CLEAR'});
+};
+$('contactsBulkRemove').onclick=async()=>{
+  const picked=selectedContacts(),messages=picked.reduce((n,c)=>n+(c.messages||0),0);if(!picked.length)return;
+  const names=picked.slice(0,5).map(c=>c.name).join(', ')+(picked.length>5?` and ${picked.length-5} more`:'');
+  const answer=await confirmRemoval({title:`Remove ${picked.length} contact${picked.length===1?'':'s'}?`,text:`${names} will be removed from the radio's contacts.`,history:messages?`Also delete the ${messageCount(messages)} stored for them`:null});
+  if(answer)bulkContactChange('remove',contactSelection,`Removing ${picked.length} contact${picked.length===1?'':'s'}…`,{confirm:'REMOVE',clearHistory:answer.clearHistory});
+};
+$('contactsHeardAddSelected').onclick=()=>bulkContactChange('add',heardSelection,'Adding the selected nodes…');
+$('contactsHeardDismissSelected').onclick=()=>bulkContactChange('dismiss',heardSelection,'Dismissing the selected nodes…');
+$('contactsHistoriesDeleteSelected').onclick=async()=>{
+  const picked=(contactsData?.histories||[]).filter(h=>historySelection.has(h.history));if(!picked.length)return;
+  const messages=picked.reduce((n,h)=>n+h.messages,0);
+  if(!await confirmRemoval({title:`Delete ${picked.length} conversation histor${picked.length===1?'y':'ies'}?`,text:`The ${messageCount(messages)} kept from ${picked.length===1?picked[0].name:'the selected removed conversations'} ${isOrAre(messages)} deleted from this service, for every browser using it. This cannot be undone.`,action:'Delete history'}))return;
+  $('contactsStatus').textContent='Deleting the selected histories…';
+  try{for(const h of picked)await action('clear-history',{history:h.history,confirm:'CLEAR'});$('contactsStatus').textContent=`Deleted ${messageCount(messages)}.`;historySelection.clear();}
+  catch(err){$('contactsStatus').textContent=err.message||String(err);}
+  loadContacts();
+};
+$('contactsAddAll').onclick=()=>contactAction('contact-add-all-heard',{},'Adding every heard node…');
+$('contactsAutoAddSettings').onclick=()=>selectSettingsPage('advanced');
+$('contactsAddKey').onclick=()=>{$('radio').close();$('timelineNewChat').click();$('addContactKey').focus();};
 function trackDisplayName(key) {
   const [kind,raw]=key.split(':'),id=Number(raw);
   const name=kind==='channel'?channels[id]:contacts.get(id)?.kind===kind?contacts.get(id).name:'';
@@ -3437,85 +4205,209 @@ placePlayheadClockHome();
 $('rulerPlayheadClock').checked=rulerPlayheadClock;
 $('rulerPlayheadClock').onchange=()=>{rulerPlayheadClock=$('rulerPlayheadClock').checked;try{localStorage.setItem('rulerPlayheadClock',rulerPlayheadClock?'on':'off');}catch{}syncCollapseControlPlacement();};
 $('showTrackHeightButtons').checked=showTrackHeightButtons;
-// Track layout export/import: the saved track order, visibility, colours, heights and groups,
-// plus the channel-column display options and track-name emojis (not sounds), as a JSON file. Importing replaces those settings
-// (anything the file leaves out returns to its default) and reloads, so every value passes
-// through the same validation as when it is read at start-up.
-const TRACK_LAYOUT_FORMAT='farscape-track-layout';
+// Profile export/import: every browser setting (appearance, behaviour, clock, gestures, shortcuts, the track layout and
+// groups) and each conversation's emoji and notification sound, custom sound files included, as a JSON file. Favourite
+// messages are not settings and stay as they are. Importing replaces all of it (anything the file leaves out returns
+// to its default) and reloads, so every value passes through the same validation as at start-up. Older track-layout
+// files still import, replacing only the layout. Resetting returns everything to its default the same way.
+const TRACK_LAYOUT_FORMAT='farscape-track-layout',PROFILE_FORMAT='farscape-profile';
 const TRACK_LAYOUT_KEYS=[TRACK_COLOR_STORAGE,HIDDEN_TRACKS_STORAGE,TRACK_ORDER_STORAGE,TRACK_HEIGHT_LINES_STORAGE,TRACK_HEIGHT_OVERRIDES_STORAGE,ADDED_TRACKS_STORAGE,
   TRACK_GROUPS_STORAGE,TRACK_GROUP_ASSIGNMENTS_STORAGE,COLLAPSED_TRACK_GROUPS_STORAGE,COLLAPSED_GROUP_MESSAGES_STORAGE,
   'compactTrackColumn','channelLabelMode','channelEmojiSize','showTrackHeightButtons','hideChannelNamesMobile'];
-let trackLayoutImportReloading=false;
-function trackLayoutExport(storage=localStorage,emojis={}){
+const PROFILE_KEYS=[...TRACK_LAYOUT_KEYS,TRACK_HEIGHT_STORAGE,'themeStyle','colorScheme','themeChoice','vividTimeline','messageOutlines','messageEdgeHighlights','buttonOutlines',
+  'noExtraPadding','timelineGridLines','timeFormat',CLOCK_COLOR_STORAGE,'meshcore.timeline.clock-style.v1','meshcore.timeline.clock-layout.v1','playheadClockSide','rulerPlayheadClock',
+  'showBottomComposer','tooltipsEnabled','messageGestures','trackClickAction','zoomArrowsEnabled','messageStacking','channelEmojiFamily',
+  'farscape.favorite-emoji.v1','farscape.button-shortcuts.v1'];
+// Kept by export, import and reset alike: messages are not settings, and the rest are signals or older copies of
+// what the conversation records hold.
+const PROFILE_EXCLUDED_KEYS=['farscape.favorite-messages.v1','farscape.conversation-records.changed.v1','farscape.channel-emojis.v1','farscape.channel-sounds.v1','farscape.channel-sound-modes.v1'];
+let profileReloading=false;
+function profileExport(storage=localStorage,conversations={}){
   const settings={};
-  for(const key of TRACK_LAYOUT_KEYS){const value=storage.getItem(key);if(value!==null)settings[key]=value;}
-  return {format:TRACK_LAYOUT_FORMAT,version:1,exported:new Date().toISOString(),settings,emojis:sanitizeTrackLayoutEmojis(emojis)};
+  for(const key of PROFILE_KEYS){const value=storage.getItem(key);if(value!==null)settings[key]=value;}
+  return {format:PROFILE_FORMAT,version:1,exported:new Date().toISOString(),settings,conversations:sanitizeProfileConversations(conversations)};
 }
 // Emojis are keyed by a conversation's stable preference id, so they follow the conversation
 // rather than its position in the list. Blank emojis are left out.
+const cleanProfileEmoji=emoji=>typeof emoji==='string' && emoji.trim().length<=24 ? emoji.trim() : '';
 function sanitizeTrackLayoutEmojis(value){
   const emojis={};
   if(!value || typeof value!=='object' || Array.isArray(value))return emojis;
-  for(const [key,emoji] of Object.entries(value))if(key.length && key.length<=200 && typeof emoji==='string' && emoji.trim() && emoji.trim().length<=24)emojis[key]=emoji.trim();
+  for(const [key,emoji] of Object.entries(value))if(key.length && key.length<=200 && cleanProfileEmoji(emoji))emojis[key]=cleanProfileEmoji(emoji);
   return emojis;
 }
-function parseTrackLayout(text){
+// A conversation's emoji and sound: {emoji, mode, sound:{type,data}} with the custom sound file in base64. Only
+// conversations that differ from the default are kept; a custom sound without its file falls back to the default.
+const PROFILE_SOUND_MODES=['default','ping','double','bell','custom','silent'];
+function sanitizeProfileConversations(value){
+  const conversations={};
+  if(!value || typeof value!=='object' || Array.isArray(value))return conversations;
+  for(const [key,entry] of Object.entries(value)){
+    if(!key.length || key.length>200 || !entry || typeof entry!=='object')continue;
+    const sound=entry.sound && typeof entry.sound.type==='string' && /^audio\/[\w.+-]{1,60}$/.test(entry.sound.type) && typeof entry.sound.data==='string' && entry.sound.data.length<=1500000 && /^[A-Za-z0-9+/]*={0,2}$/.test(entry.sound.data) ? {type:entry.sound.type,data:entry.sound.data} : null;
+    let mode=PROFILE_SOUND_MODES.includes(entry.mode)?entry.mode:'default';
+    if(mode==='custom' && !sound)mode='default';
+    const emoji=cleanProfileEmoji(entry.emoji);
+    if(!emoji && mode==='default')continue;
+    conversations[key]={emoji,mode,...(mode==='custom'?{sound}:{})};
+  }
+  return conversations;
+}
+function parseProfile(text){
   let parsed;try{parsed=JSON.parse(text);}catch{throw new Error('The file is not valid JSON.');}
-  if(!parsed || parsed.format!==TRACK_LAYOUT_FORMAT || parsed.version!==1 || !parsed.settings || typeof parsed.settings!=='object' || Array.isArray(parsed.settings))
-    throw new Error('The file is not a Farscape track layout.');
-  const settings={};
-  for(const key of TRACK_LAYOUT_KEYS)if(typeof parsed.settings[key]==='string' && parsed.settings[key].length<=1000000)settings[key]=parsed.settings[key];
-  // Files exported before emojis were included leave the current emojis alone.
-  return {settings,emojis:Object.hasOwn(parsed,'emojis')?sanitizeTrackLayoutEmojis(parsed.emojis):null};
+  const layout=parsed?.format===TRACK_LAYOUT_FORMAT,profile=parsed?.format===PROFILE_FORMAT;
+  if((!layout && !profile) || parsed.version!==1 || !parsed.settings || typeof parsed.settings!=='object' || Array.isArray(parsed.settings))
+    throw new Error('The file is not a Farscape profile or track layout.');
+  const keys=profile?PROFILE_KEYS:TRACK_LAYOUT_KEYS,settings={};
+  for(const key of keys)if(typeof parsed.settings[key]==='string' && parsed.settings[key].length<=1000000)settings[key]=parsed.settings[key];
+  if(profile)return {kind:'profile',keys,settings,conversations:sanitizeProfileConversations(parsed.conversations)};
+  // Layout files exported before emojis were included leave the current emojis alone.
+  const emojis=Object.hasOwn(parsed,'emojis')?sanitizeTrackLayoutEmojis(parsed.emojis):null;
+  return {kind:'layout',keys,settings,conversations:emojis&&Object.fromEntries(Object.entries(emojis).map(([key,emoji])=>[key,{emoji}]))};
 }
-// Current emojis: the conversation records (which also hold sounds) win over the older localStorage map.
-async function currentTrackEmojis(){
-  const emojis={...channelEmojis};
-  for(const [key,record] of await channelAudioStore.getAllRecords())emojis[key]=record?.emoji||'';
-  return sanitizeTrackLayoutEmojis(emojis);
+function applyProfileSettings(settings,keys=PROFILE_KEYS,storage=localStorage){
+  for(const key of keys){if(Object.hasOwn(settings,key))storage.setItem(key,settings[key]);else storage.removeItem(key);}
 }
-// Sets every conversation's emoji to the imported one (blank where the file has none), keeping its sound.
-async function applyTrackLayoutEmojis(emojis){
-  const keys=new Set([...Object.keys(channelEmojis),...Object.keys(emojis)]);
+function blobToBase64(blob){
+  return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).slice(String(reader.result).indexOf(',')+1));reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);});
+}
+function base64ToBlob(data,type){
+  const bytes=atob(data),out=new Uint8Array(bytes.length);
+  for(let i=0;i<bytes.length;i++)out[i]=bytes.charCodeAt(i);
+  return new Blob([out],{type});
+}
+// Every conversation with a record, an emoji or a sound, old-style ones included.
+async function profileConversationKeys(){
+  const keys=new Set([...Object.keys(channelEmojis),...Object.keys(channelSoundKeys),...Object.keys(channelSoundModes)]);
   for(const [key] of await channelAudioStore.getAllRecords())keys.add(key);
+  return keys;
+}
+async function currentProfileConversations(){
+  const conversations={};
+  for(const key of await profileConversationKeys()){
+    const record=await readConversationRecord(key),mode=window.ChannelAudio.soundMode(record.mode,!!record.blob);
+    conversations[key]={emoji:record.emoji||'',mode,...(mode==='custom'&&record.blob?{sound:{type:record.blob.type,data:await blobToBase64(record.blob)}}:{})};
+  }
+  return sanitizeProfileConversations(conversations);
+}
+// Sets every conversation's emoji to the given one (blank where there is none). With `withSounds` its sound is set
+// too (the default where there is none); otherwise it keeps its sound.
+async function applyProfileConversations(conversations,withSounds){
+  const keys=await profileConversationKeys();for(const key of Object.keys(conversations))keys.add(key);
+  const emojis={};
   for(const key of keys){
-    const wanted=emojis[key]||'',record=await readConversationRecord(key);
-    if((record.emoji||'')===wanted)continue;
-    await channelAudioStore.saveRecord(key,record.revision,{blob:record.blob||null,mode:record.mode,emoji:wanted},record.legacyKey);
+    const wanted=conversations[key]||{},record=await readConversationRecord(key),emoji=wanted.emoji||'';
+    if(emoji)emojis[key]=emoji;
+    const mode=withSounds?(wanted.mode||'default'):record.mode;
+    const blob=withSounds?(mode==='custom'?base64ToBlob(wanted.sound.data,wanted.sound.type):null):(record.blob||null);
+    if((record.emoji||'')===emoji && record.mode===mode && (record.blob||null)===blob)continue;
+    await channelAudioStore.saveRecord(key,record.revision,{blob,mode,emoji},record.legacyKey);
   }
   localStorage.setItem('farscape.channel-emojis.v1',JSON.stringify(emojis));
   try{localStorage.setItem('farscape.conversation-records.changed.v1',String(Date.now())+Math.random());}catch{}
 }
-function applyTrackLayout(settings,storage=localStorage){
-  for(const key of TRACK_LAYOUT_KEYS){if(Object.hasOwn(settings,key))storage.setItem(key,settings[key]);else storage.removeItem(key);}
+function saveProfileState(){persistTrackOrder();persistTrackGroups();try{localStorage.setItem(TRACK_COLOR_STORAGE,JSON.stringify(trackColorOverrides));}catch{}}
+async function currentProfile(){
+  saveProfileState();
+  try{return profileExport(localStorage,await currentProfileConversations());}
+  catch{$('profileStatus').textContent='The settings could not be read from this browser’s storage.';return null;}
 }
-$('trackLayoutExport').onclick=async()=>{
-  persistTrackOrder();persistTrackGroups();try{localStorage.setItem(TRACK_COLOR_STORAGE,JSON.stringify(trackColorOverrides));}catch{}
-  let layout;try{layout=trackLayoutExport(localStorage,await currentTrackEmojis().catch(()=>channelEmojis));}catch{$('trackLayoutStatus').textContent='The layout could not be read from this browser’s storage.';return;}
-  const url=URL.createObjectURL(new Blob([JSON.stringify(layout,null,2)],{type:'application/json'}));
-  const link=document.createElement('a');link.href=url;link.download=`farscape-track-layout-${new Date().toISOString().slice(0,10)}.json`;
+$('profileExport').onclick=async()=>{
+  const profile=await currentProfile();if(!profile)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(profile,null,2)],{type:'application/json'}));
+  const link=document.createElement('a');link.href=url;link.download=`farscape-profile-${new Date().toISOString().slice(0,10)}.json`;
   document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  $('trackLayoutStatus').textContent='Layout exported.';
+  $('profileStatus').textContent='Profile exported.';
 };
-$('trackLayoutImport').onclick=()=>$('trackLayoutFile').click();
-$('trackLayoutFile').onchange=async()=>{
-  const file=$('trackLayoutFile').files[0];$('trackLayoutFile').value='';if(!file)return;
-  let layout;
-  try{layout=parseTrackLayout(await file.text());}catch(err){$('trackLayoutStatus').textContent=`Import failed: ${err.message}`;return;}
-  if(!confirm(`Replace the current track order, colours, heights, hidden tracks${layout.emojis?', emojis':''} and groups with this layout? The page will reload.`))return;
-  try{if(layout.emojis)await applyTrackLayoutEmojis(layout.emojis);}catch(err){$('trackLayoutStatus').textContent=`Import failed while saving emojis: ${err.message||err}`;return;}
-  try{applyTrackLayout(layout.settings);}catch{$('trackLayoutStatus').textContent='Import failed: the layout could not be saved in this browser.';return;}
-  trackLayoutImportReloading=true;location.reload();
+$('profileImport').onclick=()=>$('profileFile').click();
+// Replaces this browser's settings with a parsed profile or layout, from a file or the server, and reloads.
+async function applyLoadedProfile(profile,source='this profile'){
+  const question=profile.kind==='profile'
+    ?`Replace all of this browser’s settings, track layout, groups, emojis and sounds with ${source}? The page will reload.`
+    :`Replace the current track order, colours, heights, hidden tracks${profile.conversations?', emojis':''} and groups with this layout? The page will reload.`;
+  if(!confirm(question))return;
+  try{if(profile.conversations)await applyProfileConversations(profile.conversations,profile.kind==='profile');}
+  catch(err){$('profileStatus').textContent=`Import failed while saving emojis and sounds: ${err.message||err}`;return;}
+  try{applyProfileSettings(profile.settings,profile.keys);}catch{$('profileStatus').textContent='Import failed: the settings could not be saved in this browser.';return;}
+  profileReloading=true;location.reload();
+}
+$('profileFile').onchange=async()=>{
+  const file=$('profileFile').files[0];$('profileFile').value='';if(!file)return;
+  let profile;
+  try{profile=parseProfile(await file.text());}catch(err){$('profileStatus').textContent=`Import failed: ${err.message}`;return;}
+  await applyLoadedProfile(profile);
+};
+// The server keeps named profiles in its data folder, so every browser using it can load the same settings. Export
+// and Import stay for backups. Demo mode has no server to keep them.
+let serverProfiles=[];
+const profileNameHex=name=>[...new TextEncoder().encode(name)].map(b=>b.toString(16).padStart(2,'0')).join('');
+async function serverProfileError(response,fallback){
+  try{const body=await response.json();if(body?.error)return body.error;}catch{}
+  return fallback;
+}
+async function refreshServerProfiles(select){
+  const list=$('profileServerList'),wanted=select??list.value;
+  serverProfiles=[];
+  if(live)try{const response=await fetch('/api/profiles',{cache:'no-store'});if(response.ok)serverProfiles=await response.json();}catch{}
+  const options=serverProfiles.map(p=>{const option=document.createElement('option');option.value=p.name;option.textContent=`${p.name} · ${new Date(p.saved*1000).toLocaleString()}`;return option;});
+  if(!options.length){const option=document.createElement('option');option.value='';option.textContent=live?'No profiles saved yet':'Needs a Farscape server';options.push(option);}
+  list.replaceChildren(...options);
+  if(serverProfiles.some(p=>p.name===wanted))list.value=wanted;
+  for(const id of ['profileServerList','profileLoadServer','profileDeleteServer'])$(id).disabled=!serverProfiles.length;
+}
+// Picking a saved profile puts its name in the box, so saving again updates it.
+$('profileServerList').onchange=()=>{$('profileServerName').value=$('profileServerList').value;};
+async function postServerProfile(body){
+  const response=await fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if(!response.ok)throw new Error(await serverProfileError(response,`the server answered ${response.status}`));
+}
+$('profileSaveServer').onclick=async()=>{
+  if(!live){$('profileStatus').textContent='Saving to the server needs a Farscape server; demo mode has none.';return;}
+  const name=$('profileServerName').value.trim();
+  if(!name){$('profileStatus').textContent='Type a name for the profile first.';$('profileServerName').focus();return;}
+  await refreshServerProfiles();
+  if(serverProfiles.some(p=>p.name===name) && !confirm(`Replace the profile “${name}” saved on the server with this browser’s settings?`))return;
+  const profile=await currentProfile();if(!profile)return;
+  $('profileStatus').textContent=`Saving “${name}” to the server…`;
+  try{await postServerProfile({name,profile});$('profileStatus').textContent=`Saved “${name}” to the server.`;}
+  catch(err){$('profileStatus').textContent=`Save failed: ${err instanceof TypeError?'the server could not be reached':err.message}.`;}
+  await refreshServerProfiles(name);
+};
+$('profileLoadServer').onclick=async()=>{
+  const name=$('profileServerList').value;if(!live || !name)return;
+  let profile,saved;
+  try{
+    const response=await fetch(`/api/profile?name=${profileNameHex(name)}`,{cache:'no-store'});
+    if(!response.ok){$('profileStatus').textContent=`Load failed: ${await serverProfileError(response,`the server answered ${response.status}`)}.`;return;}
+    const text=await response.text();
+    profile=parseProfile(text);saved=Date.parse(JSON.parse(text).exported);
+  }catch(err){$('profileStatus').textContent=`Load failed: ${err instanceof TypeError?'the server could not be reached':err.message}`;return;}
+  await applyLoadedProfile(profile,`the profile “${name}” saved on the server${Number.isFinite(saved)?` on ${new Date(saved).toLocaleString()}`:''}`);
+};
+$('profileDeleteServer').onclick=async()=>{
+  const name=$('profileServerList').value;if(!live || !name)return;
+  if(!confirm(`Delete the profile “${name}” from the server? Browsers that loaded it keep their settings.`))return;
+  try{await postServerProfile({name,delete:true});$('profileStatus').textContent=`Deleted “${name}” from the server.`;}
+  catch(err){$('profileStatus').textContent=`Delete failed: ${err instanceof TypeError?'the server could not be reached':err.message}.`;}
+  await refreshServerProfiles();
+};
+$('profileReset').onclick=async()=>{
+  if(!confirm('Reset every setting to its default: theme, display, clock, gestures, shortcuts, track layout, groups, emojis and sounds? Favourite messages are kept. Export a profile first if you may want them back. The page will reload.'))return;
+  try{await applyProfileConversations({},true);}catch(err){$('profileStatus').textContent=`Reset failed while clearing emojis and sounds: ${err.message||err}`;return;}
+  try{applyProfileSettings({});}catch{$('profileStatus').textContent='Reset failed: the settings could not be cleared in this browser.';return;}
+  profileReloading=true;location.reload();
 };
 $('showCollapsedGroupMessages').checked=showCollapsedGroupMessages;
 $('showCollapsedGroupMessages').onchange=()=>{setShowCollapsedGroupMessages($('showCollapsedGroupMessages').checked);timeline();refreshPlaybackQueue();};
 $('showTrackHeightButtons').onchange=()=>{showTrackHeightButtons=$('showTrackHeightButtons').checked;try{localStorage.setItem('showTrackHeightButtons',showTrackHeightButtons?'on':'off');}catch{};timeline();};
 $('zoomArrowsEnabled').checked=zoomArrowsEnabled;
 $('zoomArrowsEnabled').onchange=()=>{zoomArrowsEnabled=$('zoomArrowsEnabled').checked;$('messageZoomDialog').classList.toggle('no-arrows',!zoomArrowsEnabled);try{localStorage.setItem('zoomArrowsEnabled',zoomArrowsEnabled?'on':'off');}catch{}};
-for(const [id,key] of [['singleClickEnabled','singleClickEnabled'],['doubleClickEnabled','doubleClickEnabled']]) {
-  $(id).checked=key==='singleClickEnabled'?singleClickEnabled:doubleClickEnabled;
-  $(id).onchange=()=>{if(key==='singleClickEnabled')singleClickEnabled=$(id).checked;else doubleClickEnabled=$(id).checked;try{localStorage.setItem(key,$(id).checked?'on':'off');}catch{};};
-}
+$('swapMessageGestures').checked=messageGestures==='swap';
+$('tooltipsEnabled').checked=tooltipsEnabled;
+$('tooltipsEnabled').onchange=()=>{tooltipsEnabled=$('tooltipsEnabled').checked;if(!tooltipsEnabled){hideMessageTooltip();$('titleTooltip').hidden=true;}try{localStorage.setItem('tooltipsEnabled',tooltipsEnabled?'on':'off');}catch{}};
+$('trackClickAction').value=trackClickAction;
+$('trackClickAction').onchange=()=>{trackClickAction=$('trackClickAction').value==='compose'?'compose':'select';try{localStorage.setItem('trackClickAction',trackClickAction);}catch{}};
+$('swapMessageGestures').onchange=()=>{messageGestures=$('swapMessageGestures').checked?'swap':'standard';try{localStorage.setItem('messageGestures',messageGestures);}catch{}};
 $('playbackClockStyle').value=playbackClockStyle;
 $('playbackClockColor').value=playbackClockColor||'#f5e7bb';applyPlaybackClockColor();
 $('playbackClockColor').oninput=()=>{playbackClockColor=$('playbackClockColor').value.toLowerCase();try{localStorage.setItem(CLOCK_COLOR_STORAGE,playbackClockColor);}catch{}applyPlaybackClockColor();};
@@ -3525,9 +4417,9 @@ $('timeFormat').value=timeFormat;
 $('timeFormat').onchange=()=>{ timeFormat=$('timeFormat').value; try{localStorage.setItem('timeFormat',timeFormat);}catch{} updateSystemClock(); if(mode==='chat') chat(); else timeline(); };
 $('transport').onchange=transport;
 window.addEventListener('storage',refreshConversationPreferences);
-window.addEventListener('beforeunload',()=>{if(trackLayoutImportReloading)return;persistTrackOrder();try{localStorage.setItem(TRACK_COLOR_STORAGE,JSON.stringify(trackColorOverrides));}catch{}});
+window.addEventListener('beforeunload',()=>{if(profileReloading)return;persistTrackOrder();try{localStorage.setItem(TRACK_COLOR_STORAGE,JSON.stringify(trackColorOverrides));}catch{}});
 $('settingsClose').onclick=()=> $('radio').close();
-$('radioButton').onclick=()=>{ for (const el of $('radio').querySelectorAll('[data-edited]')) delete el.dataset.edited; $('radio').showModal(); transport(); refresh(); selectSettingsPage($('radio').dataset.page && !hardwareSettingsPage($('radio').dataset.page)?$('radio').dataset.page:(radioReady?($('radio').dataset.page||'radio'):'connection')); };
+$('radioButton').onclick=()=>{ for (const el of $('radio').querySelectorAll('[data-edited]')) delete el.dataset.edited; $('radio').showModal(); prefillConnectionForm(lastState?.link); transport(); refresh(); selectSettingsPage($('radio').dataset.page && !hardwareSettingsPage($('radio').dataset.page)?$('radio').dataset.page:(radioReady?($('radio').dataset.page||'radio'):'connection')); };
 function command(id,op,fields=()=>({})) {
   $(id).onclick=async()=>{try{await action(op,fields());$('radioError').textContent='Request queued';await refresh();}catch(err){$('radioError').textContent=err.message;}};
 }
@@ -3553,6 +4445,8 @@ async function loadSettings() {
   // sections the user opened and any values they typed but have not saved yet.
   const openGroups=new Set([...advanced.querySelectorAll('details[open]')].map(d=>d.dataset.shortcutScope));
   const editedValues=new Map([...advanced.querySelectorAll('[data-edited]')].map(input=>[input.dataset.fieldKey,input.type==='checkbox'?input.checked:input.value]));
+  // Diagnostics read and a key revealed are results, not readback: they stay until hidden or the dialog closes.
+  const shownDiagnostics=advanced.querySelector('.advanced-diagnostics')?.textContent||'',shownKey=advanced.querySelector('.exported-key')?.value||'';
   settingsSignature=signature; advanced.hidden=false; advanced.replaceChildren();
   const group=title=>{const d=element('details','');d.dataset.shortcutScope=title;d.open=openGroups.has(title);d.append(element('summary',title)); advanced.append(d); return d;};
   const field=(parent,label,value='',type='text')=>{
@@ -3571,10 +4465,10 @@ async function loadSettings() {
   const run=(parent,label,op,args)=>button(parent,label,async()=>{await queue(op,args());for(const input of parent.querySelectorAll('[data-edited]'))delete input.dataset.edited;});
   const dev=group('Device information and maintenance');
   dev.append(element('p',[cfg.model,cfg.firmware,cfg.battery ? (cfg.battery[0]/1000).toFixed(2)+' V':null].filter(Boolean).join(' · ')));
-  const diagnostics=element('pre',''); diagnostics.style.whiteSpace='pre-wrap';
+  const diagnostics=element('pre',shownDiagnostics,'advanced-diagnostics'); diagnostics.style.whiteSpace='pre-wrap';
   run(dev,'Request telemetry','telemetry',()=>({}));
   if(cfg.console){const cmd=field(dev,'Radio console');run(dev,'Run','cli',()=>({command:cmd.value}));}
-  button(dev,'Read diagnostics',async()=>{const d=await action('diagnostics'); diagnostics.textContent=[...d.telemetry.map(([k,v])=>`${k}: ${v}`),...d.console].join('\n');}); dev.append(diagnostics);
+  button(dev,'Read diagnostics',async()=>{const d=await action('diagnostics'); (advanced.querySelector('.advanced-diagnostics')||diagnostics).textContent=[...d.telemetry.map(([k,v])=>`${k}: ${v}`),...d.console].join('\n');}); dev.append(diagnostics);
   button(dev,'Reboot radio',async()=>{if(ask('REBOOT','Reboot this companion?'))await queue('reboot',{confirm:'REBOOT'});});
   button(dev,'Factory reset',async()=>{if(ask('RESET','Erase this companion’s settings?'))await queue('reset',{confirm:'RESET'});});
   const adv=group('Routing and tuning');
@@ -3594,7 +4488,7 @@ async function loadSettings() {
     const n=field(row,`Slot ${slot}`,name), key=field(row,'Channel key','','password');
     run(row,name?'Save channel':'Add channel','channel',()=>({slot,name:n.value,key:key.value}));
     if(name){button(row,'Reveal key',async()=>{if(ask('REVEAL','Show this channel key over the LAN?')){const d=await action('channel-key',{slot,confirm:'REVEAL'}); key.value=d.key;key.type='text';}});
-      button(row,'Remove from radio',async()=>{if(confirm(`Remove ${name} from the radio? Its messages stay in history.`)) await queue('channel',{slot,remove:true,confirm:'REMOVE'});});}
+      button(row,'Remove from radio',async()=>{const answer=await confirmRemoval({title:`Remove ${name}?`,text:`${name} is removed from the radio; you can add it again with its key or #name.`,history:'Also delete its message history from this service'});if(answer) await queue('channel',{slot,remove:true,confirm:'REMOVE',clearHistory:answer.clearHistory});});}
     // Keep a slot's buttons together beside its fields instead of wrapping under the name.
     const actions=element('div','','channel-slot-actions');actions.append(...row.querySelectorAll(':scope>button'));row.append(actions);
   }
@@ -3602,9 +4496,11 @@ async function loadSettings() {
   const identity=group('Identity (private key)'); identity.append(element('p','Anyone who obtains this key can impersonate your node. This LAN connection is not encrypted.'));
   const imported=field(identity,'Import key','','password');
   button(identity,'Replace identity',async()=>{if(ask('IMPORT','Replace this companion identity?')){await queue('key-import',{key:imported.value,confirm:'IMPORT'});imported.value='';delete imported.dataset.edited;}});
-  const output=field(identity,'Exported key'); output.readOnly=true; output.hidden=true;
-  button(identity,'Export key',async()=>{if(!ask('EXPORT','Reveal this private key?'))return; await action('key-export',{confirm:'EXPORT'}); for(let i=0;i<10 && $('radio').open;i++){await new Promise(r=>setTimeout(r,400));const d=await action('key-read',{confirm:'EXPORT'});if(d.key){output.value=d.key;output.hidden=false;return;}}throw Error('No private key received');});
-  button(identity,'Hide key',()=>{output.value='';output.hidden=true;});
+  const output=field(identity,'Exported key'); output.readOnly=true; output.classList.add('exported-key'); output.value=shownKey; output.hidden=!shownKey;
+  // The panel may be rebuilt while the key is awaited, so write to whichever field is current.
+  const keyField=()=>advanced.querySelector('.exported-key')||output;
+  button(identity,'Export key',async()=>{if(!ask('EXPORT','Reveal this private key?'))return; await action('key-export',{confirm:'EXPORT'}); for(let i=0;i<10 && $('radio').open;i++){await new Promise(r=>setTimeout(r,400));const d=await action('key-read',{confirm:'EXPORT'});if(d.key){const field=keyField();field.value=d.key;field.hidden=false;return;}}throw Error('No private key received');});
+  button(identity,'Hide key',()=>{const field=keyField();field.value='';field.hidden=true;});
 }
 $('radio').addEventListener('close',()=>{advanced.replaceChildren();settingsSignature='';$('newPin').value='';});
 setInterval(()=>{loadSettings().catch(()=>{});},1000);
@@ -3669,15 +4565,21 @@ $('clockJumpCancel').onclick=()=>closeClockJump();
 $('clockJump').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeClockJump();}});
 document.addEventListener('pointerdown',e=>{if(!$('clockJump').hidden && !e.target.closest?.('#clockJump,#playheadClock'))closeClockJump(false);},true);
 // Message tooltips are drawn by the page, in larger type than the browser's own `title` tooltips. They appear
-// after a short hover with a mouse and follow the clip's text if it changes (live and playback updates).
+// once the mouse rests on a clip, follow the clip's text if it changes (live and playback updates), and go away as
+// soon as the mouse moves; resting again shows them again.
+const TOOLTIP_MOVE_SLOP=4;
 let messageTooltipClip=null,messageTooltipTimer=0,messageTooltipPoint={x:0,y:0};
 // Live and playback updates rewrite a clip's text in place; an open tooltip follows it.
 const messageTooltipObserver=new MutationObserver(()=>{if(messageTooltipClip)showMessageTooltip(messageTooltipClip);});
 function showMessageTooltip(clip){
   const tip=$('messageTooltip'),text=clip?.dataset.tip;
-  if(!clip?.isConnected || !text){hideMessageTooltip();return;}
+  if(!tooltipsEnabled || !clip?.isConnected || !text){hideMessageTooltip();return;}
   if(messageTooltipClip!==clip){messageTooltipObserver.disconnect();messageTooltipObserver.observe(clip,{attributes:true,attributeFilter:['data-tip']});}
-  messageTooltipClip=clip;tip.textContent=text;tip.hidden=false;
+  messageTooltipClip=clip;tip.textContent=text;
+  // Dressed like the message it previews: its colours, edges and text margin, in the tooltip's larger type.
+  const look=getComputedStyle(clip);tip.style.cssText='';
+  for(const property of ['background','color','border-top','border-right','border-bottom','border-left','padding-top','padding-right','padding-bottom','padding-left','font-family'])tip.style.setProperty(property,look.getPropertyValue(property));
+  tip.hidden=false;
   const width=tip.offsetWidth,height=tip.offsetHeight,{x,y}=messageTooltipPoint;
   tip.style.left=`${Math.max(8,Math.min(window.innerWidth-width-8,x+12))}px`;
   tip.style.top=`${y+20+height>window.innerHeight-8?Math.max(8,y-height-12):y+20}px`;
@@ -3693,10 +4595,69 @@ $('board').addEventListener('pointerover',e=>{
   hideMessageTooltip();messageTooltipPoint={x:e.clientX,y:e.clientY};
   messageTooltipTimer=setTimeout(()=>{messageTooltipTimer=0;showMessageTooltip(clip);},450);
 });
-$('board').addEventListener('pointermove',e=>{if(messageTooltipTimer)messageTooltipPoint={x:e.clientX,y:e.clientY};});
+$('board').addEventListener('pointermove',e=>{
+  if(e.pointerType!=='mouse')return;
+  if(messageTooltipClip && Math.hypot(e.clientX-messageTooltipPoint.x,e.clientY-messageTooltipPoint.y)<=TOOLTIP_MOVE_SLOP)return;
+  hideMessageTooltip();
+  const clip=e.target.closest?.('.clip');if(!clip)return;
+  messageTooltipPoint={x:e.clientX,y:e.clientY};
+  messageTooltipTimer=setTimeout(()=>{messageTooltipTimer=0;showMessageTooltip(clip);},450);
+});
 $('board').addEventListener('pointerout',e=>{
   const clip=e.target.closest?.('.clip');
   if(clip && !clip.contains(e.relatedTarget))hideMessageTooltip();
 });
 for(const type of ['pointerdown','wheel','keydown'])document.addEventListener(type,hideMessageTooltip,{capture:true,passive:true});
 document.addEventListener('scroll',hideMessageTooltip,{capture:true,passive:true});
+// Button and control tooltips (`title`) are drawn the same way, because the browser's own cannot be made larger. While
+// the mouse is over an element its title is held in data-tooltip-title, so the browser does not show its small one
+// as well; it is put back when the mouse leaves. Text written to `title` meanwhile is moved there too. Like message
+// tooltips, they hide when the mouse moves and come back once it rests.
+// Over a message the message's own tooltip shows: a title held from the bar or lane under it waits until the mouse
+// leaves the message, so the two never show together.
+let titleTooltipElement=null,titleTooltipTimer=0,titleTooltipPoint={x:0,y:0},titleTooltipOverClip=false;
+function pauseTitleTooltip(){clearTimeout(titleTooltipTimer);titleTooltipTimer=0;$('titleTooltip').hidden=true;}
+const titleTooltipObserver=new MutationObserver(()=>{
+  const el=titleTooltipElement;if(!el)return;
+  if(el.hasAttribute('title')){el.setAttribute('data-tooltip-title',el.getAttribute('title'));el.removeAttribute('title');}
+  if(!$('titleTooltip').hidden)showTitleTooltip();
+});
+function showTitleTooltip(){
+  const el=titleTooltipElement,tip=$('titleTooltip'),text=el?.getAttribute('data-tooltip-title');
+  if(!tooltipsEnabled || !el?.isConnected || !text){tip.hidden=true;return;}
+  // A modal dialog sits above the page, so the tooltip goes inside it to be seen.
+  const host=el.closest('dialog[open]')||document.body;if(tip.parentNode!==host)host.appendChild(tip);
+  tip.textContent=text;tip.hidden=false;
+  const box=el.getBoundingClientRect(),width=tip.offsetWidth,height=tip.offsetHeight;
+  tip.style.left=`${Math.max(8,Math.min(window.innerWidth-width-8,box.left+box.width/2-width/2))}px`;
+  tip.style.top=`${box.bottom+8+height>window.innerHeight-8?Math.max(8,box.top-height-8):box.bottom+8}px`;
+}
+function hideTitleTooltip(){
+  clearTimeout(titleTooltipTimer);titleTooltipTimer=0;titleTooltipObserver.disconnect();
+  const el=titleTooltipElement;titleTooltipElement=null;$('titleTooltip').hidden=true;
+  if(el?.hasAttribute('data-tooltip-title')){if(!el.hasAttribute('title'))el.setAttribute('title',el.getAttribute('data-tooltip-title'));el.removeAttribute('data-tooltip-title');}
+}
+document.addEventListener('pointerover',e=>{
+  if(e.pointerType!=='mouse')return;
+  titleTooltipOverClip=!!e.target?.closest?.('.clip');
+  if(titleTooltipOverClip && titleTooltipElement)pauseTitleTooltip();
+  const el=e.target.closest?.('[title]');
+  if(!el || el===titleTooltipElement || el.closest('.clip'))return;
+  hideTitleTooltip();titleTooltipElement=el;titleTooltipPoint={x:e.clientX,y:e.clientY};
+  el.setAttribute('data-tooltip-title',el.getAttribute('title'));el.removeAttribute('title');
+  titleTooltipObserver.observe(el,{attributes:true,attributeFilter:['title']});
+  if(!titleTooltipOverClip)titleTooltipTimer=setTimeout(()=>{titleTooltipTimer=0;showTitleTooltip();},450);
+},true);
+document.addEventListener('pointerout',e=>{const el=titleTooltipElement;if(el && e.target.closest?.('[data-tooltip-title]')===el && !el.contains(e.relatedTarget))hideTitleTooltip();},true);
+document.addEventListener('pointermove',e=>{
+  const el=titleTooltipElement;if(!el)return;
+  if(!el.isConnected){hideTitleTooltip();return;}
+  if(e.pointerType!=='mouse')return;
+  titleTooltipOverClip=!!e.target?.closest?.('.clip');
+  if(titleTooltipOverClip){pauseTitleTooltip();return;}
+  const tip=$('titleTooltip');
+  if(!tip.hidden && Math.hypot(e.clientX-titleTooltipPoint.x,e.clientY-titleTooltipPoint.y)<=TOOLTIP_MOVE_SLOP)return;
+  tip.hidden=true;clearTimeout(titleTooltipTimer);titleTooltipPoint={x:e.clientX,y:e.clientY};
+  titleTooltipTimer=setTimeout(()=>{titleTooltipTimer=0;showTitleTooltip();},450);
+},{capture:true,passive:true});
+for(const type of ['pointerdown','wheel','keydown','scroll'])document.addEventListener(type,()=>{if(!$('titleTooltip').hidden || titleTooltipTimer)hideTitleTooltip();},{capture:true,passive:true});

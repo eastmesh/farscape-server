@@ -48,3 +48,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# tiny_http 0.12.0 with a fix so connections opened together are all served: see vendor/tiny_http/VENDORED.md.
+[patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }

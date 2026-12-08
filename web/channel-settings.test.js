@@ -36,7 +36,7 @@ test('track labels wrap the emoji in a sizable span and keep the name in emoji-a
  const mk=(tag,text,cls)=>({tag,text,className:cls});
  const ctx={channelPreferenceIds:new Map([[2,'opaque']]),contactPreferenceIds:new Map(),channelEmojis:{opaque:'📻'},channelLabelMode:'emoji-name',element:mk};vm.createContext(ctx);vm.runInContext(code,ctx);
  const title={children:[],textContent:'',replaceChildren(...c){this.children=c;},append(...c){this.children.push(...c);}};
- ctx.fillChannelTrackLabel(title,'channel',2,'#ops');assert.equal(title.children[0].className,'track-emoji');assert.equal(title.children[0].text,'📻');assert.equal(title.children[1],' #ops');
+ ctx.fillChannelTrackLabel(title,'channel',2,'#ops');assert.equal(title.children[0].className,'track-emoji');assert.equal(title.children[0].text,'📻');assert.equal(title.children[1].className,'track-name');assert.equal(title.children[1].text,'#ops');
  ctx.channelLabelMode='emoji';const t2={...title,children:[]};ctx.fillChannelTrackLabel(t2,'channel',2,'#ops');assert.equal(t2.children.length,1);
  const t3={textContent:''};ctx.fillChannelTrackLabel(t3,'channel',3,'#ops');assert.equal(t3.textContent,'#ops');
 });
@@ -50,3 +50,17 @@ test('auto channel emoji size is accepted, persisted and restored',()=>{
  const root=run();assert.equal(control.value,'auto');assert.equal(root.dataset.channelEmojiSize,'auto');
 });
 test('channels set to a built-in sound play that sound',async()=>{const realAudio=require('./channel-audio.js');const code=app.slice(app.indexOf('function processChannelNotifications('),app.indexOf('function syncCollapseControlPlacement('));const played=[];const modes={'ping-key':'ping','bell-key':'bell','double-key':'double'};const ctx={channelAudioDetector:{update:()=>Object.keys(modes),reset(){}},channelSoundModes:modes,channelSoundKeys:{},window:{ChannelAudio:{...realAudio,play:async b=>played.push(b)}}};ctx.readConversationRecord=async key=>({mode:modes[key],blob:null});vm.createContext(ctx);vm.runInContext(code,ctx);ctx.processChannelNotifications({connection:'Connected',channelSyncReady:true,radioIdentity:'r',preferenceSession:'s',channels:[]});await new Promise(r=>setTimeout(r,0));assert.deepEqual(new Set(played),new Set(['ping','bell','double'].map(m=>realAudio.builtInSound(m))));});
+
+test('an emoji is shifted so its drawn shape, not its line box, is centred',()=>{
+ const code=app.slice(app.indexOf('const TRACK_EMOJI_FONT='),app.indexOf('let emojiMeasureContext'));
+ const ctx={Map,Number,Math};vm.createContext(ctx);vm.runInContext(code,ctx);
+ // Ascent 95 and descent 22 put the baseline 86.5px down a 100px box; ink from 90 above to 5 below it centres at 44px,
+ // 6px above the box's centre, so it moves down 0.06em.
+ assert.equal(ctx.emojiInkShift('🦊',()=>({fontBoundingBoxAscent:95,fontBoundingBoxDescent:22,actualBoundingBoxAscent:90,actualBoundingBoxDescent:5})),0.06);
+ assert.equal(ctx.emojiInkShift('🦊',()=>{throw Error('measured twice');}),0.06,'measured once per emoji');
+ assert.equal(ctx.emojiInkShift('🐙',()=>({actualBoundingBoxAscent:90,actualBoundingBoxDescent:5})),0,'no font metrics: left alone');
+ assert.equal(ctx.emojiInkShift('🐝',()=>{throw Error('no canvas');}),0);
+ assert.equal(ctx.emojiInkShift('🚀',()=>({fontBoundingBoxAscent:95,fontBoundingBoxDescent:22,actualBoundingBoxAscent:0,actualBoundingBoxDescent:0})),0,'nothing drawn');
+ assert.match(html,/#board \.track-emoji\{[^}]*transform:translateY\(var\(--emoji-ink-shift,0\)\)/);
+ assert.match(html,/#board \.track-header \.name\.has-track-emoji\{display:flex;align-items:center/);
+});

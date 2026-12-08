@@ -102,6 +102,8 @@ enum Expect {
     SelfInfo,
     Contacts,
     OneContact,
+    /// A node in a new-advert push: whether the radio saved it decides contact or heard-only.
+    HeardAdvert(Box<Contact>),
     Channel(u8),
     ChannelWrite(u8, String),
     Sync,
@@ -141,6 +143,9 @@ pub struct App {
     wake: Arc<dyn Fn() + Send + Sync>,
     pub conn: Conn,
     pub target: Option<Target>,
+    /// When the current link came up (Unix seconds), and why the last one closed, for the Connection page.
+    pub connected_since: Option<u64>,
+    pub last_error: Option<String>,
     queue: VecDeque<Cmd>,
     inflight: Option<(Expect, Instant)>,
     syncing: bool,
@@ -152,6 +157,8 @@ pub struct App {
     pub me: Option<SelfInfo>,
     pub batt: Option<(u16, u32, u32)>,
     pub contacts: Vec<Contact>,
+    /// The contact list changed since it was last written to the radio's contact cache.
+    contacts_dirty: bool,
     pub channels: Vec<Channel>,
     channel_cache_identity: Option<[u8; 32]>,
     confirmed_channels: HashSet<u8>,
@@ -174,6 +181,9 @@ pub struct App {
     pub cli_log: VecDeque<String>,
     /// Nodes heard advertising that the radio did not add as contacts.
     pub discovered: Vec<Contact>,
+    /// A full contact list arriving from the radio; it replaces `contacts` once complete, so contacts the radio no
+    /// longer has disappear.
+    contact_stream: Option<Vec<Contact>>,
     /// Set when a message arrives; the UI clears it after alerting the user.
     pub attention: bool,
 
@@ -213,6 +223,8 @@ impl App {
             wake,
             conn: Conn::Disconnected,
             target: None,
+            connected_since: None,
+            last_error: None,
             queue: VecDeque::new(),
             inflight: None,
             syncing: false,
@@ -222,6 +234,7 @@ impl App {
             me: None,
             batt: None,
             contacts: Vec::new(),
+            contacts_dirty: false,
             channels: Vec::new(),
             channel_cache_identity: None,
             confirmed_channels: HashSet::new(),
@@ -240,6 +253,7 @@ impl App {
             private_key: None,
             cli_log: VecDeque::new(),
             discovered: Vec::new(),
+            contact_stream: None,
             attention: false,
             log: VecDeque::new(),
             toasts: VecDeque::new(),
@@ -274,6 +288,7 @@ impl App {
             self.note("Disconnected".into());
         }
         self.conn = Conn::Disconnected;
+        self.connected_since = None;
         self.channel_cache_identity = None;
         self.confirmed_channels.clear();
         self.abandon_commands();
@@ -298,8 +313,10 @@ impl App {
 
     fn on_connected(&mut self) {
         self.conn = Conn::Connected;
+        self.connected_since = Some(now());
+        self.last_error = None;
         self.note("Link up, querying device".into());
-        self.contacts.clear();
+        // Contacts stay listed through a reconnect; the radio's list replaces them once it has arrived in full.
         self.channels.clear();
         self.channel_cache_identity = None;
         self.confirmed_channels.clear();
@@ -377,6 +394,7 @@ impl App {
 
     /// Called every UI frame: process link events, timers and the queue.
     pub fn tick(&mut self) {
+        self.save_contact_cache();
         while let Ok((gen, ev)) = self.events.try_recv() {
             if gen != self.link_gen {
                 continue;
@@ -394,9 +412,11 @@ impl App {
                     self.link_gen = self.link_gen.wrapping_add(1);
                     self.link = None;
                     self.conn = Conn::Disconnected;
+                    self.connected_since = None;
                     self.channel_cache_identity = None;
                     self.confirmed_channels.clear();
                     self.abandon_commands();
+                    self.last_error = err.clone();
                     match err {
                         Some(e) => {
                             self.note(format!("Connection closed: {e}"));
@@ -460,10 +480,14 @@ impl App {
         if let (Frame::Contact(c), Some((Expect::Contacts, t))) = (&frame, &mut self.inflight) {
             *t = Instant::now();
             let c = c.clone();
-            self.upsert_contact(c);
+            match &mut self.contact_stream {
+                Some(list) => list.push(c),
+                None => self.upsert_contact(c),
+            }
             return;
         }
         if let (Frame::ContactsStart, Some((Expect::Contacts, _))) = (&frame, &self.inflight) {
+            self.contact_stream = Some(Vec::new());
             return;
         }
         let expect = self.inflight.take().map(|e| e.0).unwrap_or(Expect::Quiet);
@@ -478,6 +502,7 @@ impl App {
         if let Frame::Disabled = frame {
             // Release whatever was waiting on this reply, as for an error, so it is not stuck.
             match expect {
+                Expect::HeardAdvert(c) => { self.heard_not_added(*c); return; }
                 Expect::Sync => self.syncing = false,
                 Expect::Dm(key, id) | Expect::ChannelMsg(key, id) => self.set_status(key, id, Status::Failed),
                 Expect::Login(pk) => {
@@ -518,6 +543,10 @@ impl App {
                     self.channel_cache_identity = Some(s.pubkey);
                 }
                 if self.me.as_ref().map(|m| m.pubkey) != Some(s.pubkey) {
+                    // Another radio (or the first since starting): list the contacts it had last time until its own
+                    // list arrives.
+                    self.contacts = crate::store::load_contacts(&s.pubkey);
+                    self.contacts_dirty = false;
                     let (store, hist, next) = Store::open(&s.pubkey);
                     self.store = Some(store);
                     self.chats = hist.into_iter().map(|(k, msgs)| (k, Chat { msgs, unread: 0 })).collect();
@@ -533,12 +562,26 @@ impl App {
             (Expect::Label(l), Frame::Ok) | (Expect::ChannelWrite(_, l), Frame::Ok) => self.toast(format!("{l}: done")),
             (Expect::ContactRemoved(pk, name), Frame::Ok) => {
                 self.contacts.retain(|c| c.pubkey != pk);
+                self.contacts_dirty = true;
                 self.toast(format!("{name} removed from the radio"));
             }
             (Expect::Contacts, Frame::EndOfContacts) => {
+                if let Some(list) = self.contact_stream.take() {
+                    self.discovered.retain(|d| !list.iter().any(|c| c.pubkey == d.pubkey));
+                    let dropped: Vec<_> = self.contacts.iter().filter(|c| !list.iter().any(|n| n.pubkey == c.pubkey)).map(|c| (c.pubkey, c.name.clone())).collect();
+                    self.remember_dropped_names(dropped);
+                    self.contacts = list;
+                    self.contacts_dirty = true;
+                }
                 self.note(format!("{} contacts loaded", self.contacts.len()));
             }
             (Expect::OneContact, Frame::Contact(c)) => self.upsert_contact(c),
+            (Expect::HeardAdvert(heard), Frame::Contact(c)) => {
+                if c.pubkey == heard.pubkey {
+                    if self.contact(&c.pubkey).is_none() { self.note(format!("Added {} ({}) from its advert", c.name, proto::type_name(c.kind))); }
+                    self.upsert_contact(c);
+                } else { self.heard_not_added(*heard); }
+            }
             (Expect::Channel(i), Frame::ChannelInfo { idx, name, secret }) => {
                 if i != idx { self.note(format!("Ignoring mismatched channel response: expected {i}, received {idx}")); return; }
                 self.confirmed_channels.insert(idx);
@@ -631,6 +674,8 @@ impl App {
         let why = proto::err_text(code);
         match expect {
             Expect::Quiet => {}
+            // Not on the radio (or firmware without the look-up): heard, not added.
+            Expect::HeardAdvert(c) => self.heard_not_added(*c),
             Expect::Sync => self.syncing = false,
             Expect::Channel(_) => {}
             Expect::Dm(key, id) | Expect::ChannelMsg(key, id) => {
@@ -671,13 +716,16 @@ impl App {
                     self.set_status(k, id, Status::Delivered(rtt_ms));
                 }
             }
-            // Heard an advert from a node the radio did NOT add (manual mode, hop limit or full list).
+            // An advert from a node new to the radio. The radio sends this both when it has just saved the node as a
+            // contact (auto-add) and when its settings kept it from saving it (manual add, a type it doesn't
+            // auto-add, the hop limit or a full list), so ask it which: a saved node joins the contacts, others are
+            // listed as heard. Firmware without the look-up answers with an error, which also means heard.
             Frame::NewAdvert(c) => {
-                if self.contact(&c.pubkey).is_none() {
-                    self.note(format!("Discovered {} ({}), not added", c.name, proto::type_name(c.kind)));
-                    self.discovered.retain(|d| d.pubkey != c.pubkey);
-                    self.discovered.insert(0, c);
-                    self.discovered.truncate(100);
+                let pk = c.pubkey;
+                if self.contact(&pk).is_some() {
+                    self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pk), Expect::OneContact);
+                } else {
+                    self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pk), Expect::HeardAdvert(Box::new(c)));
                 }
             }
             // A contact was added or updated on the radio: fetch its current details.
@@ -685,7 +733,11 @@ impl App {
                 self.discovered.retain(|d| d.pubkey != pk);
                 self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pk), Expect::OneContact);
             }
-            Frame::ContactDeleted(pk) => self.contacts.retain(|c| c.pubkey != pk),
+            Frame::ContactDeleted(pk) => {
+                let dropped: Vec<_> = self.contacts.iter().filter(|c| c.pubkey == pk).map(|c| (c.pubkey, c.name.clone())).collect();
+                self.remember_dropped_names(dropped);
+                self.contacts.retain(|c| c.pubkey != pk); self.contacts_dirty = true;
+            }
             Frame::ContactsFull => self.toast("The radio's contact list is full".into()),
             Frame::LoginSuccess { admin, prefix } => {
                 if let Some(pk) = self.contact_by_prefix(&prefix).map(|c| c.pubkey) {
@@ -753,11 +805,16 @@ impl App {
         } else {
             let pk = match self.contact_by_prefix(&m.prefix) {
                 Some(c) => c.pubkey,
-                None => {
+                // A companion the radio dropped keeps its conversation under its full key; a new message from it goes
+                // there rather than starting a second conversation under the six bytes the radio reports.
+                None => self.chats.keys().find_map(|k| match k {
+                    ChatKey::Contact(pk) if pk.starts_with(&m.prefix) && pk[6..].iter().any(|&b| b != 0) => Some(*pk),
+                    _ => None,
+                }).unwrap_or_else(|| {
                     let mut pk = [0u8; 32];
                     pk[..6].copy_from_slice(&m.prefix);
                     pk
-                }
+                }),
             };
             let author = match m.author {
                 Some(a) if self.me.as_ref().map(|me| me.pubkey[..4] == a).unwrap_or(false) => "me".to_string(),
@@ -837,7 +894,7 @@ impl App {
                 }
                 continue;
             }
-            let (attempt, ts, text) = (m.attempt + 1, m.ts, m.text.clone());
+            let (attempt, ts, txt_type, text) = (m.attempt + 1, m.ts, m.txt_type, m.text.clone());
             self.awaiting_ack.remove(i);
             let ChatKey::Contact(pk) = key else { continue };
             if attempt >= MAX_ATTEMPTS || !self.connected() {
@@ -853,7 +910,8 @@ impl App {
                 // Final attempt: forget the (apparently broken) route so the radio floods.
                 self.push(proto::with_key(proto::CMD_RESET_PATH, &pk), Expect::Quiet);
             }
-            self.push(proto::send_txt(proto::TXT_PLAIN, attempt, ts, &pk, &text), Expect::Dm(key, id));
+            // Resend as the same kind of text (a repeater's CLI command stays one).
+            self.push(proto::send_txt(txt_type, attempt, ts, &pk, &text), Expect::Dm(key, id));
         }
     }
 
@@ -905,6 +963,25 @@ impl App {
         self.chats.entry(key).or_default().msgs.push(msg);
         let expect = if matches!(key, ChatKey::Channel(_)) { Expect::ChannelMsg(key, id) } else { Expect::Dm(key, id) };
         self.push(frame, expect);
+    }
+
+    /// Send a failed outgoing message again. It is sent as a fresh message, timestamped now, and the failed copy is
+    /// removed, so the conversation does not show the message twice. False if it is not a failed message of ours or
+    /// it could not be handed to the radio.
+    pub fn retry_text(&mut self, key: ChatKey, id: u64) -> bool {
+        let Some(text) = self.msg_ref(key, id).filter(|m| m.out && m.status == Status::Failed).map(|m| m.text.clone()) else { return false };
+        let next = self.next_id;
+        self.send_text(key, &text);
+        if self.next_id == next {
+            return false;
+        }
+        if let Some(chat) = self.chats.get_mut(&key) {
+            chat.msgs.retain(|m| m.id != id);
+        }
+        if let Some(s) = &mut self.store {
+            s.delete(id);
+        }
+        true
     }
 
     pub fn advert(&mut self, flood: bool) {
@@ -973,8 +1050,10 @@ impl App {
                         Some(c) if c.out_path_len != proto::OUT_PATH_UNKNOWN => {
                             let (n, sz) = proto::path_dims(c.out_path_len);
                             let remaining = p.path.len() / p.hash_size.max(1);
-                            match n.checked_sub(remaining + 1) {
-                                Some(i) => c.path_bytes()[i * sz..(i + 1) * sz].to_vec(),
+                            // The radio reports the route's length; its stored path holds at most 64 bytes, so a
+                            // longer claim must not index past it.
+                            match n.checked_sub(remaining + 1).and_then(|i| c.path_bytes().get(i * sz..(i + 1) * sz)) {
+                                Some(hop) => hop.to_vec(),
                                 None => return,
                             }
                         }
@@ -1052,6 +1131,10 @@ impl App {
     }
 
     pub fn set_channel(&mut self, idx: u8, name: &str, secret: [u8; 16]) {
+        // A channel leaving its slot keeps its name for the history it leaves behind.
+        if let Some(old) = self.channels.iter().find(|c| c.idx == idx && (name.is_empty() || c.secret != secret)).map(|c| (c.secret, c.name.clone())) {
+            if let Some(s) = &mut self.store { s.remember_name(&ChatKey::Channel(old.0), &old.1); }
+        }
         self.push(proto::set_channel(idx, name, &secret), Expect::ChannelWrite(idx, if name.is_empty() { "Channel removed".into() } else { format!("Channel '{name}' saved") }));
         self.push(proto::get_channel(idx), Expect::Channel(idx));
     }
@@ -1101,10 +1184,62 @@ impl App {
 
     /// Remove a contact from the radio; it leaves the contact list once the radio confirms.
     pub fn remove_contact(&mut self, pubkey: [u8; 32], name: &str) {
+        if let Some(s) = &mut self.store { s.remember_name(&ChatKey::Contact(pubkey), name); }
         self.push(proto::with_key(proto::CMD_REMOVE_CONTACT, &pubkey), Expect::ContactRemoved(pubkey, name.to_string()));
     }
 
+    /// Delete a conversation's message history, here and on disk. Returns how many messages it held.
+    pub fn clear_history(&mut self, key: ChatKey) -> usize {
+        let count = self.chats.remove(&key).map_or(0, |c| c.msgs.len());
+        self.awaiting_ack.retain(|(k, _)| *k != key);
+        if let Some(s) = &mut self.store { s.clear(&key); }
+        count
+    }
+
+    /// Add a node heard advertising (but not added by the radio) as a contact, with the route it was heard on.
+    pub fn add_discovered(&mut self, pubkey: [u8; 32]) -> bool {
+        let Some(c) = self.discovered.iter().find(|d| d.pubkey == pubkey).cloned() else { return false };
+        self.push(proto::update_contact(&c), Expect::Label(format!("Contact {} added", c.name)));
+        self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pubkey), Expect::OneContact);
+        true
+    }
+
+    /// Forget a node heard advertising without adding it.
+    pub fn dismiss_discovered(&mut self, pubkey: [u8; 32]) {
+        self.discovered.retain(|d| d.pubkey != pubkey);
+    }
+
+    /// Mark a contact as a favourite (contact flag bit 0), which the radio keeps when it overwrites old contacts.
+    pub fn set_favourite(&mut self, pubkey: [u8; 32], favourite: bool) -> bool {
+        let Some(mut c) = self.contact(&pubkey).cloned() else { return false };
+        c.flags = if favourite { c.flags | 1 } else { c.flags & !1 };
+        self.push(proto::update_contact(&c), Expect::Label(format!("{} {}", c.name, if favourite { "marked as a favourite" } else { "no longer a favourite" })));
+        self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pubkey), Expect::OneContact);
+        true
+    }
+
+    /// Forget a contact's learned route, so the next message floods and finds a new one.
+    pub fn reset_contact_path(&mut self, pubkey: [u8; 32]) -> bool {
+        let Some(name) = self.contact(&pubkey).map(|c| c.name.clone()) else { return false };
+        self.push(proto::with_key(proto::CMD_RESET_PATH, &pubkey), Expect::Label(format!("Route to {name} reset")));
+        self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &pubkey), Expect::OneContact);
+        true
+    }
+
     /// Add a contact to the radio from its public key, then read it back so it appears once stored.
+/// Adds the contact a business card describes, then hands the radio the card's signed advert so it keeps it as if
+    /// heard over the air (with its location and the advert it can share on). Adding first means the contact is saved
+    /// whatever the radio's own rules for adding new contacts.
+    pub fn add_contact_card(&mut self, card: &proto::ContactCard, raw: &[u8]) {
+        if self.contact(&card.pubkey).is_none() {
+            let c = Contact { pubkey: card.pubkey, kind: card.kind, flags: 0, out_path_len: proto::OUT_PATH_UNKNOWN, out_path: [0; 64], name: card.name.clone(),
+                last_advert: 0, lat: card.lat, lon: card.lon, lastmod: 0 };
+            self.push(proto::update_contact(&c), Expect::Label(format!("Contact {} added", c.name)));
+        }
+        self.push(proto::import_contact(raw), Expect::Quiet);
+        self.push(proto::with_key(proto::CMD_GET_CONTACT_BY_KEY, &card.pubkey), Expect::OneContact);
+    }
+
     pub fn add_contact(&mut self, pubkey: [u8; 32], name: &str, kind: u8) {
         let c = Contact {
             pubkey,
@@ -1150,12 +1285,16 @@ impl App {
     }
 
     pub fn name_of(&self, pk: &[u8; 32]) -> String {
-        self.contact(pk).map(|c| c.name.clone()).unwrap_or_else(|| format!("Unknown {}", hex(&pk[..6])))
+        self.contact(pk).map(|c| c.name.clone())
+            .or_else(|| self.store.as_ref().and_then(|s| s.names.get(&ChatKey::Contact(*pk)).cloned()))
+            .unwrap_or_else(|| format!("Unknown {}", hex(&pk[..6])))
     }
 
     pub fn chat_title(&self, key: &ChatKey) -> String {
         match key {
-            ChatKey::Channel(s) => self.channels.iter().find(|c| &c.secret == s).map(|c| c.name.clone()).unwrap_or_else(|| "Old channel".into()),
+            ChatKey::Channel(s) => self.channels.iter().find(|c| &c.secret == s).map(|c| c.name.clone())
+                .or_else(|| self.store.as_ref().and_then(|st| st.names.get(key).cloned()))
+                .unwrap_or_else(|| "Old channel".into()),
             ChatKey::Contact(pk) => self.name_of(pk),
         }
     }
@@ -1164,11 +1303,35 @@ impl App {
         self.remotes.entry(pk).or_default()
     }
 
+    /// Lists a node the radio heard advertising but did not save, newest first, unless it has become a contact.
+    fn heard_not_added(&mut self, c: Contact) {
+        if self.contact(&c.pubkey).is_some() { return; }
+        self.note(format!("Discovered {} ({}), not added", c.name, proto::type_name(c.kind)));
+        self.discovered.retain(|d| d.pubkey != c.pubkey);
+        self.discovered.insert(0, c);
+        self.discovered.truncate(100);
+    }
     fn upsert_contact(&mut self, c: Contact) {
+        self.discovered.retain(|d| d.pubkey != c.pubkey);
         match self.contacts.iter_mut().find(|x| x.pubkey == c.pubkey) {
             Some(x) => *x = c,
             None => self.contacts.push(c),
         }
+        self.contacts_dirty = true;
+    }
+    /// A companion the radio drops keeps its conversation, so its name is kept with the history to go on titling it.
+    fn remember_dropped_names(&mut self, dropped: Vec<([u8; 32], String)>) {
+        for (pk, name) in dropped {
+            let key = ChatKey::Contact(pk);
+            if self.chats.get(&key).is_some_and(|c| !c.msgs.is_empty()) { if let Some(s) = &mut self.store { s.remember_name(&key, &name); } }
+        }
+    }
+    /// Writes the contact list to this radio's cache. Only once a radio's history is open, so tests never write.
+    fn save_contact_cache(&mut self) {
+        if !self.contacts_dirty || self.store.is_none() { return; }
+        let Some(pubkey) = self.me.as_ref().map(|m| m.pubkey) else { return };
+        self.contacts_dirty = false;
+        if let Err(e) = crate::store::save_contacts(&pubkey, &self.contacts) { self.note(format!("Could not save the contact list: {e}")); }
     }
 
     fn msg_ref(&self, key: ChatKey, id: u64) -> Option<&Message> {
@@ -1219,10 +1382,10 @@ fn room_login_without_reply_clears_busy_and_reports_timeout() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn test_app() -> App {
+    pub(crate) fn test_app() -> App {
         unsafe { std::env::set_var("XDG_DATA_HOME", std::env::temp_dir().join("mc-app-test")) };
         let mut app = App::new(Arc::new(|| {}));
         app.me = Some(SelfInfo { name: "Desk Node".into(), pubkey: [0xD1; 32], ..Default::default() });
@@ -1256,6 +1419,157 @@ mod tests {
         let mut f = vec![proto::PUSH_LOG_RX_DATA, 24, (-80i8) as u8];
         f.extend(raw);
         app.on_frame(&f);
+    }
+
+    /// A connected app with these contacts saved and these nodes heard but not added, for tests elsewhere.
+    pub(crate) fn app_with_contacts(saved: &[([u8; 32], &str)], heard: &[([u8; 32], &str)]) -> App {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link); app.conn = Conn::Connected;
+        for &(pk, name) in saved { hear(&mut app, pk, proto::ADV_CHAT, name, &[], true); }
+        for &(pk, name) in heard { hear(&mut app, pk, proto::ADV_CHAT, name, &[], false); }
+        app
+    }
+
+    /// The radio pushes a new node's advert, then answers the look-up that follows: with the contact when it saved
+    /// the node (`saved`), or not found when it didn't.
+    pub(crate) fn hear(app: &mut App, pk: [u8; 32], kind: u8, name: &str, path: &[u8], saved: bool) {
+        app.on_frame(&contact_bytes(proto::PUSH_NEW_ADVERT, pk, kind, name, path));
+        let i = app.queue.iter().rposition(|c| c.frame[0] == proto::CMD_GET_CONTACT_BY_KEY && c.frame[1..33] == pk).expect("the radio is asked whether it saved the node");
+        let cmd = app.queue.remove(i).unwrap();
+        app.inflight = Some((cmd.expect, Instant::now()));
+        if saved { app.on_frame(&contact_bytes(proto::RESP_CONTACT, pk, kind, name, path)); } else { app.on_frame(&[proto::RESP_ERR, 2]); }
+    }
+
+    /// The command codes waiting to go to the radio.
+    pub(crate) fn queued_commands(app: &App) -> Vec<u8> { app.queue.iter().map(|c| c.frame[0]).collect() }
+
+    pub(crate) fn contact_bytes(code: u8, pk: [u8; 32], kind: u8, name: &str, path: &[u8]) -> Vec<u8> {
+        let mut f = vec![code];
+        f.extend(pk);
+        f.extend([kind, 0, if path.is_empty() { proto::OUT_PATH_UNKNOWN } else { path.len() as u8 }]);
+        let mut p = path.to_vec(); p.resize(64, 0); f.extend(p);
+        let mut n = name.as_bytes().to_vec(); n.resize(32, 0); f.extend(n);
+        f.extend(1000u32.to_le_bytes()); f.extend(0i32.to_le_bytes()); f.extend(0i32.to_le_bytes()); f.extend(1000u32.to_le_bytes());
+        f
+    }
+
+    #[test]
+    fn a_new_advert_joins_the_contacts_when_the_radio_saved_the_node() {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link); app.conn = Conn::Connected;
+        let (dan, rex, old) = ([0x31; 32], [0x32; 32], [0x33; 32]);
+        // Auto-add saved this companion: the radio pushes it as a new advert all the same.
+        hear(&mut app, dan, proto::ADV_CHAT, "Dan", &[], true);
+        assert_eq!(app.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Dan"], "a saved companion is a contact");
+        assert!(app.discovered.is_empty(), "and not listed as heard, not added");
+        // A repeater the auto-add settings left out: the radio doesn't have it.
+        hear(&mut app, rex, proto::ADV_REPEATER, "Rex", &[], false);
+        assert_eq!(app.discovered.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Rex"]);
+        assert_eq!(app.contacts.len(), 1);
+        // Firmware without the look-up says the command is unsupported: listed as heard, as before.
+        app.on_frame(&contact_bytes(proto::PUSH_NEW_ADVERT, old, proto::ADV_CHAT, "Old", &[]));
+        let cmd = app.queue.pop_back().unwrap();
+        app.inflight = Some((cmd.expect, Instant::now()));
+        app.on_frame(&[proto::RESP_ERR, 1]);
+        assert_eq!(app.discovered.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Old", "Rex"]);
+        // A known contact's advert only refreshes it.
+        app.on_frame(&contact_bytes(proto::PUSH_NEW_ADVERT, dan, proto::ADV_CHAT, "Dan", &[]));
+        assert!(matches!(app.queue.back().map(|c| &c.expect), Some(Expect::OneContact)));
+        assert_eq!(app.discovered.len(), 2);
+    }
+
+    #[test]
+    fn nodes_heard_but_not_added_can_be_added_with_their_route() {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link); app.conn = Conn::Connected;
+        let carol = [0x77; 32];
+        hear(&mut app, carol, proto::ADV_CHAT, "Carol", &[0x5A], false);
+        assert_eq!(app.discovered.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Carol"], "heard, not added");
+        assert!(app.add_discovered(carol));
+        let add = app.queue.iter().find(|c| c.frame[0] == proto::CMD_ADD_UPDATE_CONTACT).expect("an add command");
+        assert_eq!(&add.frame[1..33], &carol);
+        assert_eq!((add.frame[33], add.frame[35], add.frame[36]), (proto::ADV_CHAT, 1, 0x5A), "kind and the route it was heard on");
+        assert!(app.queue.iter().any(|c| c.frame[0] == proto::CMD_GET_CONTACT_BY_KEY), "read back once stored");
+        let stored = app.discovered[0].clone();
+        app.upsert_contact(stored);
+        assert!(app.discovered.is_empty(), "once a contact, it leaves the heard list");
+        assert!(!app.add_discovered([0x99; 32]), "only nodes that were heard");
+    }
+
+    #[test]
+    fn favourites_set_the_contact_flag() {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link); app.conn = Conn::Connected;
+        let bob = [0x44; 32];
+        hear(&mut app, bob, proto::ADV_CHAT, "Bob", &[], true);
+        assert!(app.set_favourite(bob, true));
+        let add = app.queue.iter().rev().find(|c| c.frame[0] == proto::CMD_ADD_UPDATE_CONTACT).unwrap();
+        assert_eq!(add.frame[34] & 1, 1);
+        assert!(!app.set_favourite([0x55; 32], true), "only saved contacts");
+    }
+
+    #[test]
+    fn a_message_from_a_dropped_companion_joins_its_kept_conversation() {
+        let mut app = app_with_contacts(&[], &[]);
+        let ann = [0x11; 32];
+        app.chats.entry(ChatKey::Contact(ann)).or_default().msgs.push(Message { id: 1, out: false, ts: 1, recv: 1, author: "Ann".into(), text: "kept".into(),
+            status: Status::Received, txt_type: 0, snr: None, path_len: 0, ack: 0, attempt: 0, deadline: None, repeats: Vec::new() });
+        let mut frame = vec![16, 28, 0, 0]; frame.extend_from_slice(&ann[..6]); frame.extend_from_slice(&[0xFF, 0]); frame.extend_from_slice(&1000u32.to_le_bytes()); frame.extend_from_slice(b"back again");
+        app.inflight = Some((Expect::Sync, Instant::now()));
+        app.on_frame(&frame);
+        assert_eq!(app.chats[&ChatKey::Contact(ann)].msgs.last().map(|m| m.text.as_str()), Some("back again"));
+        assert_eq!(app.chats.len(), 1, "no second conversation under the short key");
+    }
+
+    #[test]
+    fn a_business_card_adds_the_contact_and_imports_its_advert() {
+        let mut app = app_with_contacts(&[], &[]);
+        let raw = proto::tests::sample_card("Ann");
+        app.add_contact_card(&proto::parse_contact_card(&raw).unwrap(), &raw);
+        assert_eq!(queued_commands(&app), [proto::CMD_ADD_UPDATE_CONTACT, proto::CMD_IMPORT_CONTACT, proto::CMD_GET_CONTACT_BY_KEY]);
+        assert_eq!(app.queue.iter().find(|c| c.frame[0] == proto::CMD_IMPORT_CONTACT).unwrap().frame[1..], raw[..]);
+    }
+
+    #[test]
+    fn contacts_stay_listed_through_a_reconnect() {
+        let mut app = app_with_contacts(&[([0x11; 32], "Alice")], &[]);
+        app.on_connected();
+        assert_eq!(app.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Alice"], "a reconnect does not empty the list");
+        assert!(queued_commands(&app).contains(&proto::CMD_GET_CONTACTS), "the radio's list is still fetched to replace it");
+    }
+
+    #[test]
+    fn a_full_contact_reload_drops_contacts_the_radio_no_longer_has() {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link);
+        for (pk, name) in [([0x11; 32], "Alice"), ([0x22; 32], "Gone")] {
+            hear(&mut app, pk, proto::ADV_CHAT, name, &[], true);
+        }
+        app.inflight = Some((Expect::Contacts, Instant::now()));
+        app.on_frame(&[2, 1, 0, 0, 0]);
+        app.on_frame(&contact_bytes(3, [0x11; 32], proto::ADV_CHAT, "Alice", &[]));
+        assert_eq!(app.contacts.len(), 2, "the list is replaced only once complete");
+        app.on_frame(&[4, 0, 0, 0, 0]);
+        assert_eq!(app.contacts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Alice"]);
+    }
+
+    #[test]
+    fn retrying_a_failed_message_sends_it_again_and_drops_the_failed_copy() {
+        let mut app=test_app();let (link,_rx)=Link::fake();app.link=Some(link);app.conn=Conn::Connected;
+        let key=ChatKey::Contact([0x42;32]);
+        let sent=outgoing(&mut app,key,100,"are you there");
+        assert!(!app.retry_text(key,sent),"only failed messages are retried");
+        let failed=outgoing(&mut app,key,200,"hello room");app.set_status(key,failed,Status::Failed);
+        assert!(app.retry_text(key,failed));
+        let msgs=&app.chats[&key].msgs;
+        assert!(msgs.iter().all(|m|m.id!=failed),"the failed copy is gone");
+        let resent=msgs.last().unwrap();
+        assert_eq!((resent.text.as_str(),resent.status,resent.out),("hello room",Status::Pending,true));
+        assert!(resent.id>failed);assert!(resent.ts>200,"sent again now");
+        assert!(app.queue.iter().any(|c|matches!(c.expect,Expect::Dm(k,id) if k==key && id==resent.id)));
+        assert!(!app.retry_text(key,failed),"a retried message cannot be retried twice");
+        let again=outgoing(&mut app,key,300,"offline");app.set_status(key,again,Status::Failed);app.conn=Conn::Disconnected;
+        assert!(!app.retry_text(key,again));assert!(app.chats[&key].msgs.iter().any(|m|m.id==again),"kept when it could not be sent");
     }
 
     #[test]
@@ -1449,6 +1763,37 @@ mod tests {
         assert_eq!(m.repeats.len(), 1);
         assert_eq!(m.repeats[0].0, vec![0x5a]);
     }
+    #[test]
+    fn a_route_longer_than_the_stored_path_does_not_panic() {
+        let mut app = test_app();
+        let pk = [0x42; 32];
+        // 20 hops of 4-byte hashes claims 80 bytes; the radio only stores 64.
+        let mut f = contact_bytes(proto::RESP_CONTACT, pk, proto::ADV_CHAT, "Far", &[0x11; 64]);
+        f[1 + 32 + 2] = (3 << 6) | 20;
+        let Some(Frame::Contact(c)) = proto::parse(&f) else { panic!("contact frame") };
+        app.contacts.push(c);
+        let key = ChatKey::Contact(pk);
+        let id = outgoing(&mut app, key, 7000, "hi");
+        // Direct TXT_MSG with no path left: the relay heard would be the route's last hop, past the stored bytes.
+        log_rx(&mut app, vec![(proto::PAYLOAD_TXT_MSG << 2) | 2, 0, 0x42, 0xD1, 0, 0]);
+        assert!(app.msg_ref(key, id).unwrap().repeats.is_empty());
+    }
+
+    #[test]
+    fn dm_retries_keep_the_text_type() {
+        let mut app = test_app();
+        let (link, _rx) = Link::fake(); app.link = Some(link); app.conn = Conn::Connected;
+        let key = ChatKey::Contact([0x42; 32]);
+        let id = outgoing(&mut app, key, 7000, "neighbors");
+        let m = app.msg_mut(key, id).unwrap();
+        m.txt_type = proto::TXT_CLI_DATA;
+        m.deadline = Some(Instant::now() - Duration::from_secs(1));
+        app.awaiting_ack.push((key, id));
+        app.check_acks();
+        let frame = &app.queue.back().expect("a retry is queued").frame;
+        assert_eq!(frame, &proto::send_txt(proto::TXT_CLI_DATA, 1, 7000, &[0x42; 32], "neighbors"));
+    }
+
     #[test]
     fn unanswered_send_fails_once_and_clears_inflight() {
         let mut app = test_app();

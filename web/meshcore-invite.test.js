@@ -3,8 +3,8 @@ const source=fs.readFileSync(__dirname+'/app.js','utf8'),html=fs.readFileSync(__
 function harness(){
  const nodes={}; for(const id of ['inviteDialog','inviteName','inviteType','inviteOpen','inviteCancel','inviteStatus','inviteAdd','inviteAcknowledge']) nodes[id]={textContent:'',open:false,showModal(){this.open=true},close(){this.open=false},focus(){this.focused=true},setAttribute(k,v){this[k]=v},removeAttribute(k){delete this[k]},addEventListener(type,fn){this['on'+type]=fn}};
  const calls=[]; const document={createTextNode:text=>({textContent:text}),createElement:tag=>({tag,children:[],setAttribute(k,v){this[k]=v},addEventListener(type,fn){this[type]=fn},append(...x){this.children.push(...x)}})};
- const ctx={document,URLSearchParams,TextEncoder,$:id=>nodes[id],action:(...args)=>calls.push(args),fetch:(...args)=>calls.push(args)};vm.createContext(ctx);
- const start=source.indexOf('function parseMeshcoreInvite('),end=source.indexOf('// END MESHCORE INVITES');assert.ok(start>=0&&end>start);vm.runInContext(source.slice(start,end),ctx);return {ctx,nodes,calls};
+ const ctx={document,URLSearchParams,TextEncoder,TextDecoder,URL,$:id=>nodes[id],action:(...args)=>calls.push(args),fetch:(...args)=>calls.push(args)};vm.createContext(ctx);
+ const start=source.indexOf('function parseContactCard('),end=source.indexOf('// END MESHCORE INVITES');assert.ok(start>=0&&end>start);vm.runInContext(source.slice(start,end),ctx);return {ctx,nodes,calls};
 }
 function target(){return {children:[],replaceChildren(...x){this.children=x},append(...x){this.children.push(...x)}}}
 test('channel and contact handoff preserves exact invite and never calls server',()=>{
@@ -13,7 +13,7 @@ test('channel and contact handoff preserves exact invite and never calls server'
  }
 });
 test('unsafe and malformed links stay plain text',()=>{const {ctx}=harness();const t=target();for(const url of ['https://evil.test/meshcore://channel/add?name=x&secret='+'a'.repeat(32),'meshcore://channel/add?name=x&secret=00','meshcore://contact/add?name=x&name=y&public_key='+'a'.repeat(64)+'&type=1','meshcore://contact/add?name=%00&public_key='+'a'.repeat(64)+'&type=1']){ctx.renderInviteText(t,url);assert.equal(t.children.some(x=>x.tag==='button'),false,url)}});
-test('dialog identifies native handoff and supports accessible cancellation',()=>{assert.match(html,/<dialog id="inviteDialog"[^>]*aria-labelledby="inviteTitle"[^>]*aria-describedby="inviteDescription"/);assert.match(html,/id="inviteOpen"[^>]*>Open in MeshCore app<\/a>/);assert.match(html,/installed.*handler/i);assert.doesNotMatch(html,/id="inviteAdd"|id="inviteAcknowledge"/);});
+test('dialog identifies native handoff and supports accessible cancellation',()=>{assert.match(html,/<dialog id="inviteDialog"[^>]*aria-labelledby="inviteTitle"[^>]*aria-describedby="inviteDescription"/);assert.match(html,/id="inviteOpen"[^>]*>Open in MeshCore app<\/a>/);assert.match(html,/installed.*handler/i);assert.match(html,/<button id="inviteAdd" type="button" hidden>Add contact<\/button>/);assert.doesNotMatch(html,/id="inviteAcknowledge"/);});
 test('invites in brackets or before punctuation are linked without the punctuation',()=>{
   const {ctx}=harness(),url='meshcore://channel/add?name=Hike&secret='+'ab'.repeat(16);
   for(const [text,after] of [['('+url+')',')'],['join '+url+'.','.'],['see '+url+', thanks',', thanks'],['['+url+'];',']'+';']]){

@@ -48,3 +48,7 @@ test('grid pattern is driven by ruler geometry rather than fixed fifths',()=>{
  assert.match(html,/background-size:\s*var\(--timeline-grid-spacing/);
  assert.match(html,/background-position:\s*var\(--timeline-grid-offset/);
 });
+test('grid properties reach lanes without being inherited by bubbles',()=>{
+ for(const name of ['--timeline-grid-spacing','--timeline-grid-offset']) assert.match(html,new RegExp(`@property ${name}\\{syntax:"\\*";inherits:false\\}`));
+ assert.match(html,/#board>\.row,#board>\.row>\.lane\{--timeline-grid-spacing:inherit;--timeline-grid-offset:inherit\}/);
+});
