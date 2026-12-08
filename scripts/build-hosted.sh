@@ -21,7 +21,7 @@ echo '{}' >"$out/custom-themes.json"
 : >"$out/custom-themes.css"
 
 # The browser side: the service compiled to WebAssembly and the page's USB and Bluetooth links.
-cp web/hosted/core.js web/hosted/transports.js web/hosted/hosted.js \
+cp web/hosted/core.js web/hosted/transports.js web/hosted/hosted.js web/hosted/ticker.js \
    hosted/target/wasm32-unknown-unknown/release/farscape_hosted.wasm "$out/browser/"
 # The Phase 0 radio test page, which reports what a radio answers.
 cp web/hosted/probe.js web/hosted/spike.js "$out/browser/"

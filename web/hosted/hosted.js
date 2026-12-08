@@ -21,6 +21,7 @@
   const support=T.support();
   const jsonHeaders={'Content-Type':'application/json'};
 
+  let clock=null, clockTimer=null;
   let svc=null, started=false, db=null, link=null, linkKind=null, bleDevice=null, connecting=null, blocked=null;
   let pendingSave=Promise.resolve();
 
@@ -315,6 +316,27 @@
     });
   }
 
+  /** Run the service every TICK_MS, save every SAVE_MS and try to reopen the radio every
+   *  RECONNECT_MS. The ticks come from a worker (ticker.js), so they keep coming while the tab is
+   *  hidden; where a worker can't start, page timers do the same, more slowly in the background. */
+  function startClock(){
+    let n=0;
+    const tick=()=>{
+      n++;
+      pump();
+      if(n%(SAVE_MS/TICK_MS)===0) save();
+      if(n%(RECONNECT_MS/TICK_MS)===0) reconnect();
+    };
+    try {
+      const worker=new Worker(new URL('ticker.js',here).href);
+      worker.onmessage=tick;
+      worker.onerror=()=>{ worker.terminate(); fallback(); };
+      worker.postMessage({ms:TICK_MS});
+      clock=worker;
+    } catch(e){ fallback(); }
+    function fallback(){ if(!clockTimer) clockTimer=setInterval(tick,TICK_MS); }
+  }
+
   async function boot(){
     if(!await holdLock()){
       blocked='Farscape is already open in another tab or window. Close it there, then reload this page.';
@@ -334,9 +356,7 @@
     svc.start();
     started=true;
     if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
-    setInterval(pump,TICK_MS);
-    setInterval(save,SAVE_MS);
-    setInterval(reconnect,RECONNECT_MS);
+    startClock();
     // Save before the page goes away; hidden tabs run timers rarely.
     document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') save(); });
     window.addEventListener('pagehide',()=>{ save(); });
@@ -353,5 +373,5 @@
     notice('hostedStartNotice',blocked);
   });
 
-  window.FarscapeHosted={ready,pump,save,state:()=>started&&svc?JSON.parse(svc.state()):null};
+  window.FarscapeHosted={ready,pump,save,clock:()=>clock?'worker':clockTimer?'timers':null,state:()=>started&&svc?JSON.parse(svc.state()):null};
 })();

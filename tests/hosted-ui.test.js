@@ -98,6 +98,9 @@ for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }, { name: '
       await page.goto(url);
       await page.waitForFunction(() => window.FarscapeHosted && window.FarscapeHosted.state());
 
+      // The service runs from a worker's ticks, which keep coming while the tab is hidden.
+      await page.waitForFunction(() => window.FarscapeHosted.clock() === 'worker');
+
       // What a browser can't do is hidden: TCP, scanning, the PIN, updates, the e-reader page.
       await openSettings(page, mode.touch);
       assert.deepEqual(await page.$$eval('#transport option', os => os.map(o => o.value)), ['serial', 'ble']);
