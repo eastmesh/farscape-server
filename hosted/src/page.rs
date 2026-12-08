@@ -1,7 +1,6 @@
-//! The companion service for a radio the page opened itself. The page calls these in place of
-//! the installed service's HTTP API: `state`, `settings` and `contacts` answer the same GETs and
-//! `action` the same POST, with the same JSON. The page owns the radio connection and moves
-//! bytes in (`link_data`) and out (`link_take`).
+//! The companion service for a radio the page opened itself. The page calls these to answer its
+//! own API requests: `state`, `settings` and `contacts` answer the GETs and `action` the POST.
+//! The page owns the radio connection and moves bytes in (`link_data`) and out (`link_take`).
 
 use meshcore_web::link::Target;
 use meshcore_web::proto::{self, SerialDeframer};
@@ -63,8 +62,7 @@ impl Hosted {
         let value: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         match value["op"].as_str().unwrap_or("") {
             // The page opens the radio itself (link_open), from a click, as browsers require.
-            "connect" | "scan" => Outcome::Refused("Use Connect radio to choose your radio"),
-            "check-update" | "install-update" => Outcome::Refused("This page updates itself when the site does"),
+            "connect" => Outcome::Refused("Use Connect radio to choose your radio"),
             "disconnect" => {
                 self.transport = None;
                 self.svc.disconnect();
@@ -87,7 +85,7 @@ impl Hosted {
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
         self.transport = Some(transport.to_owned());
         self.deframer = SerialDeframer::default();
-        self.svc.connect(Target::Page { transport: transport.to_owned(), name });
+        self.svc.connect(Target::new(transport, &name));
         Ok(())
     }
 

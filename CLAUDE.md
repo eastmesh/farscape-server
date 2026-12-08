@@ -1,42 +1,40 @@
 # Working on Farscape
 
+## What this is
+
+Farscape runs entirely in the browser and is hosted as static files (see README.md). Each visitor's
+browser runs the companion service, compiled to WebAssembly, and talks to their own radio over Web
+Serial (USB) or Web Bluetooth. There is no server-side code: don't add any, and don't add features
+that need one (the server must stay a plain static file host).
+
+- `src/` is the companion service, built for `wasm32-unknown-unknown` by `hosted/` and natively for
+  `cargo test`. Use `files::` for files, `clock::Instant` for timers, `util::now()` for the time and
+  `util::random()` for random bytes: `std::fs`, `std::time::Instant`, `SystemTime::now()`, threads and
+  `getrandom` don't work in the browser. Check `cargo build --lib --target wasm32-unknown-unknown`.
+- Page API logic goes in `service.rs`; `hosted/src/page.rs` and `web/hosted/hosted.js` connect it to
+  the page's `/api/` requests.
+- `web/` is the page; `web/hosted/` holds the browser side (core loader, transports, IndexedDB storage).
+  `scripts/build-hosted.sh` builds the site into `dist/hosted`.
+
 ## Browsers: check every web change
 
-The web UI supports current browsers only: Safari/iOS 16.2+, Chrome/Edge 111+ and Firefox 113+
-(see "Browser support" in README.md). There is no compatibility layer for older ones. When adding or
-changing code in `web/`:
+Connecting a radio needs Chromium (Chrome/Edge 111+, Chrome on Android for Bluetooth). Other browsers
+must still load the page and show its notice, so keep to what Safari 16.2 and Firefox 113 support too.
+When adding or changing code in `web/`:
 
-1. **Use only what those browsers support.** For a new CSS property, DOM API or JS feature, check
-   it is in Safari 16.2; it is usually the last to get things.
+1. **Use only what those browsers support.** There is no compatibility layer for older ones.
 2. **Don't trust input details that vary by device.** Touch browsers report clicks differently
    (iOS Safari does not count taps in `click.detail`), so time double-clicks and double-taps
    yourself, as the message bubbles and track emojis do.
-3. **Test with a mouse and with touch** (`hasTouch`).
-
-## Hosted mode: keep the shared core building for the browser
-
-The library (`src/lib.rs`) is also compiled to WebAssembly for hosted mode (see `hosted/` and
-docs/service-discovery.html). `app.rs`, `service.rs`, `store.rs`, `proto.rs`, `util.rs`,
-`files.rs`, `clock.rs` and `link/mod.rs` are shared; `web.rs`, the native transports, `kindle.rs`,
-`eink.rs` and `themes.rs` are native-only. In shared code:
-
-1. **No direct OS calls.** Use `files::` for files, `clock::Instant` for timers, `util::now()` for
-   the time and `util::random()` for random bytes. `std::fs`, `std::time::Instant`,
-   `SystemTime::now()`, threads and `getrandom` don't work in the browser.
-2. **Page API logic goes in `service.rs`,** not in `web.rs`'s HTTP loop, so hosted mode gets it too.
-   Only what needs a native install (scanning for radios, updates, server-side profiles, e-reader
-   pages) belongs in `web.rs`.
-3. **Check the browser build:** `cargo build --lib --target wasm32-unknown-unknown` (after
-   `rustup target add wasm32-unknown-unknown`), and the hosted tests below.
+3. **Test with a mouse and with touch** (`hasTouch`), in the built site (`tests/hosted-ui.test.js`).
 
 ## Tests
 
 - Web: `cd web && node --test *.test.js`
 - Rust: `cargo test`
-- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js`,
-  `node --test tests/serve-hosted.test.js` and
-  `node --test tests/hosted-ui.test.js` (the built site in Chromium; `web/hosted/hosted.js` adapts the page, so
-  check it there when changing Settings → Connection or the `/api/` calls in `app.js`)
+- Browser build: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js`,
+  `node --test tests/serve-hosted.test.js` and `node --test tests/hosted-ui.test.js` (the built site in
+  Chromium against a simulated radio; run it when changing Settings → Connection or the `/api/` calls)
 
 Many web tests run a slice of `web/app.js` in a `vm` sandbox; a new global the slice reads must be
 added to that test's context.

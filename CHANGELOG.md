@@ -1,14 +1,15 @@
 # Changelog
 
-What changed in Farscape, newest first. Settings → Updates shows the entries that are new since the version you have
-installed, so add new entries at the top of the newest section (or start a new dated section) and leave older lines as
-they are: a reworded line shows up as new.
+What changed in Farscape, newest first. Add new entries at the top of the newest section (or start a new dated
+section) and leave older lines as they are.
 
 Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a version was released. Each change is one
 `- ` line.
 
 ## 2026-12-08
 
+- Farscape now runs entirely in the browser, as a website anyone can open: each visitor connects their own radio by USB or Bluetooth (Chrome or Edge; Chrome on Android for Bluetooth), and their messages, contacts and settings stay in their browser, with a backup and restore in Settings → Connection. The installed service, with its TCP connections, Bluetooth scanning, updater, server-side profiles, tray app and e-reader pages, has been removed from this repository; it continues in eastmesh/farscape. `scripts/install-hosted.sh` sets the site up on a Debian or Ubuntu server behind a reverse proxy.
+- Browsers older than Safari/iOS 16.2, Chrome 111 and Firefox 113 are no longer supported.
 - A companion, repeater, room or sensor the radio adds from its advert now appears in the contact list straight away. The radio reports a newly added node the same way as one it heard but didn't save, so every new node was listed under Heard, not added, and only moved to the contacts after a reconnect. The service now asks the radio whether it saved the node.
 - The page no longer gets stuck loading, which showed as a blank page on older iPads, iPhones and Macs. When a browser opened several connections to the service at once, as it does while loading the page, the service answered only some of them until another connection closed, so a script, font or picture could wait indefinitely. Older Safari opens a new connection for each file it loads in parallel and hit this most often; every connection is now answered straight away.
 

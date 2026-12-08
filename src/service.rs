@@ -6,15 +6,12 @@
 //! directly from the page. Neither the HTTP server nor the transports live here.
 
 use crate::app::{App, ChatKey, Conn};
-use crate::clock::Instant;
 use crate::files;
 use crate::link::Target;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 pub(crate) fn channel_preference_id(seed: &[u8;32], secret: &[u8;16]) -> String {
     let mut input=b"farscape-channel-preference-v1\0".to_vec(); input.extend_from_slice(secret);
@@ -257,22 +254,9 @@ pub(crate) fn with_raw_member_text(mut text: String, name: &str, raw: &str) -> S
     text
 }
 
-pub(crate) fn encode_target(t: &Target) -> Value {
-    match t {
-        Target::Tcp(a) => json!({"kind":"tcp","endpoint":a.to_string()}),
-        Target::Serial(p) => json!({"kind":"serial","endpoint":p}),
-        Target::Ble{id,name,pin} => json!({"kind":"ble","endpoint":id,"name":name,"pin":pin}),
-        Target::Page{transport,name} => json!({"kind":transport,"endpoint":name,"name":name,"page":true}),
-    }
-}
-/// A companion for the Connection page: how it is reached, without its Bluetooth PIN.
+/// A radio as saved and as the Connection page shows it: how it is reached and its name.
 pub(crate) fn describe_target(t: &Target) -> Value {
-    match t {
-        Target::Tcp(a) => json!({"kind":"tcp","endpoint":a.to_string()}),
-        Target::Serial(p) => json!({"kind":"serial","endpoint":p}),
-        Target::Ble{id,name,..} => json!({"kind":"ble","endpoint":id,"name":name}),
-        Target::Page{transport,name} => json!({"kind":transport,"endpoint":name,"name":name,"page":true}),
-    }
+    json!({"kind":t.transport,"endpoint":t.name,"name":t.name,"page":true})
 }
 
 /// What the Connection page shows about the link: its state, the companion it reaches (or last reached), the saved
@@ -287,30 +271,19 @@ pub(crate) fn link_json(app: &App, saved: Option<&Target>, paused: bool) -> Valu
            "device":device.filter(|_| app.connected()),"battery":battery})
 }
 
+/// A saved radio. Radios saved by the installed service (TCP, or a device path) are not ones a
+/// browser can reopen, so they read as none.
 pub(crate) fn decode_target(v: &Value) -> Option<Target> {
-    let e=v["endpoint"].as_str().filter(|s| !s.is_empty() && !s.contains('\0'))?;
-    if v["page"]==true {
-        let transport=v["kind"].as_str().filter(|k|matches!(*k,"serial"|"ble"))?;
-        return Some(Target::Page{transport:transport.into(),name:e.into()});
-    }
-    match v["kind"].as_str()? {
-        "tcp" => e.parse::<SocketAddr>().ok().filter(|a|a.port()!=0 && !a.ip().is_unspecified()).map(Target::Tcp),
-        "serial" => Some(Target::Serial(e.into())),
-        "ble" => Some(Target::Ble{id:e.into(),name:v["name"].as_str()?.into(),pin:v["pin"].as_u64().filter(|&n|n<=999999)? as u32}),
-        _=>None,
-    }
+    let name=v["endpoint"].as_str().filter(|s| !s.is_empty() && !s.contains('\0'))?;
+    let transport=v["kind"].as_str().filter(|k|matches!(*k,"serial"|"ble"))?;
+    (v["page"]==true).then(|| Target::new(transport,name))
 }
 pub(crate) fn load_target(path:&std::path::Path)->Option<Target>{
     decode_target(&serde_json::from_slice(&files::read_limited(path,4096)?).ok()?)
 }
 
-/// The companion to reconnect to. A radio the page opened is reopened by the page, never from here.
-pub(crate) fn startup_retry_target(paused:bool,disconnected:bool,retry_due:bool,pending:Option<&Target>,saved:Option<&Target>)->Option<Target>{
-    if !paused && disconnected && retry_due { pending.or(saved).filter(|t|!matches!(t,Target::Page{..})).cloned() } else { None }
-}
-
 pub(crate) fn save_target(path:&std::path::Path, target:Option<&Target>) -> std::io::Result<()> {
-    save_json(path, &target.map(encode_target).unwrap_or(Value::Null))
+    save_json(path, &target.map(describe_target).unwrap_or(Value::Null))
 }
 
 pub(crate) fn save_json(path:&std::path::Path, value:&Value) -> std::io::Result<()> {
@@ -350,7 +323,6 @@ pub struct Service {
     pending: Option<Target>,
     /// Set by Disconnect: don't reconnect until a companion is chosen again.
     pub paused: bool,
-    retry: Instant,
     room_file: PathBuf,
     room_credentials: serde_json::Map<String,Value>,
     /// Room logins sent with a saved or typed password, to remember once they succeed.
@@ -381,7 +353,6 @@ impl Service {
             profile,
             pending: None,
             paused: false,
-            retry: Instant::now(),
             room_credentials: files::read_limited(&room_file, 262_144).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
             room_file,
             room_pending: HashMap::new(),
@@ -397,11 +368,8 @@ impl Service {
             match crate::store::save_conversation_ids(&self.ids) { Ok(()) => self.saved_ids = self.ids.len(), Err(e) => { app.note(format!("Could not save conversation numbers: {e}")); self.saved_ids = self.ids.len(); } }
         }
         if let Some(t)=self.pending.as_ref().filter(|_|app.connected() && app.me.is_some()) {
-            // A radio the page opened is saved too: the page reopens it (never this service), if the browser allows.
+            // Saved for the page to reopen next time, where the browser allows it.
             if save_target(&self.profile,Some(t)).is_ok(){self.saved=self.pending.take();} else {self.pending=None; app.toast("Could not save companion connection".into());}
-        }
-        if let Some(t)=startup_retry_target(self.paused,app.conn==Conn::Disconnected,Instant::now()>=self.retry,self.pending.as_ref(),self.saved.as_ref()) {
-            app.remotes.clear();app.connect(t);self.retry=Instant::now()+Duration::from_secs(10);
         }
         if !app.connected() { self.room_pending.clear(); self.attempted.clear(); }
         else if let Some(me)=&app.me {
@@ -443,15 +411,9 @@ impl Service {
         contacts_json(&self.app, &mut self.ids)
     }
 
-    /// The saved or current companion, if it is the one this transport and endpoint name.
-    pub fn known_target(&self, transport: &str, endpoint: &str) -> Option<Target> {
-        [self.saved.as_ref(),self.app.target.as_ref()].into_iter().flatten().find(|t| match (t,transport) {
-            (Target::Serial(p),"serial") => p==endpoint, (Target::Ble{id,..},"ble") => id==endpoint, _ => false }).cloned()
-    }
-
     /// Connect to a companion the visitor chose; it is saved for reconnecting once it identifies itself.
     pub fn connect(&mut self, t: Target) {
-        self.pending=Some(t.clone()); self.paused=false; self.retry=Instant::now()+Duration::from_secs(10);
+        self.pending=Some(t.clone()); self.paused=false;
         self.app.me=None; self.app.remotes.clear(); self.room_pending.clear(); self.attempted.clear();
         self.app.connect(t);
     }
@@ -770,38 +732,28 @@ mod tests {
     }
 
     #[test]
-    fn the_connection_page_never_shows_the_bluetooth_pin() {
-        let ble=Target::Ble{id:"AA:BB".into(),name:"MeshPod".into(),pin:123456};
-        let shown=describe_target(&ble);
-        assert_eq!(shown,json!({"kind":"ble","endpoint":"AA:BB","name":"MeshPod"}));
+    fn the_connection_page_shows_the_radio_and_whether_it_reopens() {
+        let ble=Target::new("ble","MeshPod");
+        assert_eq!(describe_target(&ble),json!({"kind":"ble","endpoint":"MeshPod","name":"MeshPod","page":true}));
         let app=crate::app::tests::app_with_contacts(&[],&[]);
         let link=link_json(&app,Some(&ble),false);
-        assert!(!link.to_string().contains("123456"));
         assert_eq!(link["status"],"Connected");assert_eq!(link["autoReconnect"],true);
         assert_eq!(link_json(&app,Some(&ble),true)["autoReconnect"],false,"a manual disconnect pauses reconnection");
         assert_eq!(link_json(&app,None,false)["saved"],Value::Null);
     }
 
     #[test]
-    fn saved_ble_target_is_selected_for_startup_retry() {
-        let target=Target::Ble{id:"device-address".into(),name:"Companion".into(),pin:123456};
-        let saved=decode_target(&encode_target(&target));
-        assert_eq!(startup_retry_target(false,true,true,None,saved.as_ref()),Some(target));
-    }
-
-    #[test]
-    fn startup_retry_respects_pause_connection_and_retry_deadline() {
-        let target=Target::Tcp("127.0.0.1:4500".parse().unwrap());
-        assert_eq!(startup_retry_target(true,true,true,None,Some(&target)),None);
-        assert_eq!(startup_retry_target(false,false,true,None,Some(&target)),None);
-        assert_eq!(startup_retry_target(false,true,false,None,Some(&target)),None);
+    fn radios_saved_by_the_installed_service_are_not_reopened() {
+        for old in [json!({"kind":"tcp","endpoint":"127.0.0.1:4500"}),json!({"kind":"serial","endpoint":"/dev/ttyACM0"}),json!({"kind":"ble","endpoint":"AA:BB","name":"X","pin":123456}),json!({"kind":"tcp","endpoint":"x","page":true})] {
+            assert_eq!(decode_target(&old),None,"{old}");
+        }
     }
 
     #[test]
     fn companion_profiles_reopen_and_can_be_forgotten() {
         let dir=std::env::var_os("TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join(format!("mesh-profile-test-{}",std::process::id()));
         std::fs::create_dir(&dir).unwrap(); let path=dir.join("profile.json");
-        for target in [Target::Tcp("127.0.0.1:4500".parse().unwrap()),Target::Serial("/dev/ttyACM0".into()),Target::Ble{id:"id".into(),name:"Companion".into(),pin:123456},Target::Page{transport:"ble".into(),name:"MeshCore-1a2b".into()}] {
+        for target in [Target::new("serial","USB radio 239a:8029"),Target::new("ble","MeshCore-1a2b")] {
             save_target(&path,Some(&target)).unwrap(); assert_eq!(load_target(&path),Some(target));
         }
         #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode()&0o777,0o600);}
@@ -809,7 +761,7 @@ mod tests {
         // A save interrupted before its rename (power loss) leaves the temporary file behind;
         // later saves must still work.
         std::fs::write(path.with_extension("new"),b"{\"partial").unwrap();
-        let target=Target::Tcp("127.0.0.1:4501".parse().unwrap());
+        let target=Target::new("serial","USB radio 0000:0001");
         save_target(&path,Some(&target)).unwrap();assert_eq!(load_target(&path),Some(target));
         assert!(!path.with_extension("new").exists());
         std::fs::remove_dir_all(dir).unwrap();
@@ -875,7 +827,7 @@ mod tests {
         unsafe { std::env::set_var("XDG_DATA_HOME", std::env::temp_dir().join("mc-app-test")) };
         let mut svc = Service::new();
         let saved_before = svc.saved.clone();
-        svc.connect(Target::Page { transport: "serial".into(), name: "T-Echo".into() });
+        svc.connect(Target::new("serial", "T-Echo"));
         svc.tick();
         assert!(svc.app.connected(), "the page opened the radio before telling the service");
         // One command at a time, as with a native link.
@@ -899,7 +851,6 @@ mod tests {
         assert_eq!(svc.app.last_error.as_deref(), Some("The radio was unplugged"));
         // Frames after the link closed are ignored, and the page's radio is not reopened or saved.
         svc.app.page_frame(vec![crate::proto::RESP_OK]);
-        svc.retry = Instant::now() - Duration::from_secs(1);
         svc.tick();
         assert_eq!(svc.app.conn, Conn::Disconnected);
         assert_eq!(svc.saved, saved_before);

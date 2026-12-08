@@ -2166,9 +2166,6 @@ function view(next) {
 }
 $('chatTab').onclick = () => view('chat');
 $('timelineTab').onclick = () => view('timeline');
-// The e-reader view is its own server-rendered page, for e-ink readers and other simple browsers. The button opens the
-// copy at /eink; /kindle stays for bookmarks made before.
-$('kindleTab').onclick = () => { location.href = '/eink'; };
 const headerCollapseIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M8 12l4 4 4-4"/></svg>';
 const headerExpandIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 8h18M8 16l4-4 4 4"/></svg>';
 const toolbarCollapseIcon='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="11" cy="18" r="2"/></svg>';
@@ -2509,7 +2506,7 @@ function conversationMessageCount(kind,id){
 $('channelSettingsClearHistory').onclick=async()=>{
   const target=channelSettingsTarget;if(!target)return;
   const count=conversationMessageCount(target.kind,target.id);
-  if(!await confirmRemoval({title:`Delete the messages in ${target.name}?`,text:`${count?`Every message stored for ${target.name}`:'Any messages stored'} is deleted from this service, for every browser using it. The ${target.kind==='channel'?'channel':'contact'} stays on the radio. This cannot be undone.`,action:'Delete history'}))return;
+  if(!await confirmRemoval({title:`Delete the messages in ${target.name}?`,text:`${count?`Every message stored for ${target.name}`:'Any messages stored'} is deleted from this browser. The ${target.kind==='channel'?'channel':'contact'} stays on the radio. This cannot be undone.`,action:'Delete history'}))return;
   try{await action('clear-history',{destination:target.id,confirm:'CLEAR'});$('channelSettingsStatus').textContent='Message history deleted.';refresh();}
   catch(error){if(channelSettingsTarget===target)$('channelSettingsStatus').textContent=`Unable to delete the history: ${error.message||error}`;}
 };
@@ -2517,7 +2514,7 @@ $('channelSettingsDelete').onclick=async()=>{
   const target=channelSettingsTarget;if(!target)return;
   const isChannel=target.kind==='channel';
   if(isChannel?!channelSlots.has(target.id):contacts.get(target.id)?.kind!==target.kind)return;
-  const answer=await confirmRemoval({title:`Remove ${target.name}?`,text:`${target.name} is removed from the radio${isChannel?'; you can add the channel again with its key or #name':' and can be added again when it next advertises'}.`,history:'Also delete its message history from this service'});
+  const answer=await confirmRemoval({title:`Remove ${target.name}?`,text:`${target.name} is removed from the radio${isChannel?'; you can add the channel again with its key or #name':' and can be added again when it next advertises'}.`,history:'Also delete its message history from this browser'});
   if(!answer || channelSettingsTarget!==target)return;
   $('channelSettingsDelete').disabled=true;
   try{
@@ -3551,7 +3548,7 @@ async function refresh() {
       }
     } catch(err) { throw abort.signal.aborted ? Error('Radio server not responding; retrying') : err; }
     finally { clearTimeout(timer); }
-    if (!live) { live=true; latest=Math.floor(Date.now()/1000); start=latest-span*.82; selected=null; closeMessageZoom(); drafts.fill(''); refreshServerProfiles(); }
+    if (!live) { live=true; latest=Math.floor(Date.now()/1000); start=latest-span*.82; selected=null; closeMessageZoom(); drafts.fill(''); }
     $('liveToggle').disabled=!live;
     const channelNotice=state.connection==='Connected' && state.channelSyncReady===false ? ' · verifying channels; message sync paused' : '';
     setConnectionIndicator(state.connection+channelNotice, state.connection==='Connected' && !channelNotice, channelNotice ? 'Waiting for radio channel verification; retrying automatically before fetching messages.' : '');
@@ -3610,13 +3607,12 @@ async function devices() {
   select.replaceChildren(...options.map(([id,name])=>{const o=element('option',name||id);o.value=id;return o;}));
   if (known && !current) select.value=known.endpoint;
   else if (options.some(([id])=>id===current)) select.value=current;
-  if(kind==='ble' && list.scanError) $('radioError').textContent=list.scanError;
 }
 // Settings → Connection opens with what the service is connected to: the companion, how it is reached, its hardware,
 // radio and battery while connected, and otherwise why it is not and whether it will reconnect by itself.
-const LINK_KINDS={tcp:'Wi-Fi (TCP)',serial:'USB serial',ble:'Bluetooth LE'};
-function linkRoute(t){return t?`${LINK_KINDS[t.kind]||t.kind} · ${t.kind==='ble'&&t.name?`${t.name} (${t.endpoint})`:t.endpoint}`:'';}
-function linkName(t){return t?(t.kind==='ble'&&t.name)||t.endpoint:'';}
+const LINK_KINDS={serial:'USB',ble:'Bluetooth'};
+function linkRoute(t){return t?`${LINK_KINDS[t.kind]||t.kind} · ${t.name||t.endpoint}`:'';}
+function linkName(t){return t?t.name||t.endpoint:'';}
 function linkDuration(seconds){
   const s=Math.max(0,Math.floor(seconds)),d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
   return d?`${d} d ${h} h`:h?`${h} h ${m} min`:m?`${m} min`:`${s} s`;
@@ -3638,15 +3634,15 @@ function linkDetails(link,radio,now=Date.now()/1000){
 function linkSummary(link){
   const target=link.target,saved=link.saved;
   if(link.status==='Connected')return {title:`Connected to ${link.node?.name||linkName(target)||'a companion'}`,route:linkRoute(target),
-    note:sameLink(target,saved)?'Saved: this service reconnects to it when it starts or the link drops.':'Not saved yet: it is saved once the companion has answered.'};
+    note:sameLink(target,saved)?'Saved: this browser reopens it when it can.':'Not saved yet: it is saved once the companion has answered.'};
   if(link.status==='Connecting')return {title:`Connecting to ${linkName(target)||'a companion'}…`,route:[linkRoute(target),link.detail].filter(Boolean).join(' · '),note:''};
   const why=link.lastError?`The last connection closed: ${link.lastError}.`:'';
-  const next=saved?(link.autoReconnect?`Reconnecting to the saved companion (${linkName(saved)}) automatically every 10 seconds.`:`Saved companion: ${linkName(saved)}. Automatic reconnection is off until you press Connect.`):'No companion is saved. Choose one below and press Connect.';
+  const next=saved?(link.autoReconnect?`Saved radio: ${linkName(saved)}. ${saved.kind==='serial'?'It reopens by itself when it is plugged in.':'Press Connect to choose it again.'}`:`Saved radio: ${linkName(saved)}. It is not reopened by itself until you press Connect.`):'No radio is saved. Plug in your radio or turn on its Bluetooth, then press Connect.';
   return {title:'Not connected',route:target?`Last companion: ${linkRoute(target)}`:'',note:[why,next].filter(Boolean).join(' ')};
 }
 function renderConnectionNow(state){
   const box=$('connectionNow');if(!box)return;
-  if(!state){box.dataset.status='Unavailable';$('connectionNowTitle').textContent='The Farscape service is not responding';$('connectionNowRoute').textContent='';$('connectionNowDetails').replaceChildren();$('connectionNowNote').textContent='Check that the service is running; this page retries every few seconds.';return;}
+  if(!state){box.dataset.status='Unavailable';$('connectionNowTitle').textContent='Farscape is not running in this tab';$('connectionNowRoute').textContent='';$('connectionNowDetails').replaceChildren();$('connectionNowNote').textContent='See the notice at the top of the page.';return;}
   const link=state.link||{status:state.connection};const summary=linkSummary(link);
   box.dataset.status=link.status;$('connectionNowTitle').textContent=summary.title;$('connectionNowRoute').textContent=summary.route;$('connectionNowNote').textContent=summary.note;
   $('connectionNowDetails').replaceChildren(...linkDetails(link,state.radio).flatMap(([label,value,cls,title])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=value;if(cls)dd.className=cls;if(title)dd.title=title;return [dt,dd];}));
@@ -3655,92 +3651,19 @@ function renderConnectionNow(state){
 function prefillConnectionForm(link){
   const t=link?.target||link?.saved;if(!t||!LINK_KINDS[t.kind])return;
   $('transport').value=t.kind;
-  if(t.kind==='tcp'){$('endpoint').value=t.endpoint;return;}
   connectionFormDevice={...t,note:link.status==='Connected'&&link.target?'in use':'last used'};
   if([...$('devices').options].some(o=>o.value===t.endpoint))$('devices').value=t.endpoint;
 }
 // The serial port or Bluetooth device in use, kept in the device list even when a scan does not report it.
 let connectionFormDevice=null;
 function transport() {
-  const type=$('transport').value;
-  $('endpointLabel').hidden=type!=='tcp'; $('devices').hidden=type==='tcp'; $('pinLabel').hidden=$('scan').hidden=type!=='ble';
-  if (type!=='tcp') devices().catch(()=>{});
+  devices().catch(()=>{});
 }
-// Updates controller
-let updateBusy=false, updateAvailable=false, updateRestarting=false;
-let updateLastStatus=null, updateStarting=null;
-const updateStatusKey=data=>JSON.stringify([data.state,data.message,data.installed,data.latest,data.available]);
-async function updatePoll() {
-  if(updateBusy)return;
-  updateBusy=true;
-  try {
-    const response=await fetch('/api/update',{cache:'no-store'});
-    if(!response.ok)throw Error(response.status===404?'Updates are not supported by this service':`Update status unavailable (HTTP ${response.status})`);
-    const data=await response.json();
-    const busy=['checking','installing','updating','restarting'].includes(String(data.state).toLowerCase());
-    const key=updateStatusKey(data);
-    // The detached worker may not have written its first status when POST returns.
-    if(updateStarting && !busy && Date.now()<updateStarting.deadline &&
-       (updateStarting.previous===null || key===updateStarting.previous)) return;
-    updateStarting=null;updateLastStatus=key;
-    updateAvailable=data.available===true;
-    updateRestarting=busy && ['installing','updating','restarting'].includes(String(data.state).toLowerCase());
-    $('updateInstalled').textContent=data.installed || 'Unknown';
-    $('updateLatest').textContent=data.latest || 'Unknown';
-    $('updateStatus').textContent=[data.state,data.message].filter(Boolean).join(': ') || 'Update status unavailable';
-    $('updateCheck').disabled=busy;
-    $('updateInstall').disabled=busy || !updateAvailable;
-    renderUpdateChanges(data);
-  } catch(error) {
-    updateAvailable=false;
-    $('updateCheck').disabled=!!updateStarting && Date.now()<updateStarting.deadline;$('updateInstall').disabled=true;
-    $('updateStatus').textContent=updateRestarting?'Service restarting or unavailable; reconnecting automatically…':`Update status unavailable: ${error.message || error}`;
-  } finally { updateBusy=false; }
-}
-// The changelog entries the update worker found between the installed version and the newest one. Before installing
-// they are what the update brings; after, what it brought, until the next check finds nothing new.
-function renderUpdateChanges(data){
-  const sections=Array.isArray(data.changes)?data.changes.filter(s=>s && typeof s.title==='string' && Array.isArray(s.items) && s.items.length):[];
-  $('updateChanges').hidden=!sections.length;
-  if(!sections.length){$('updateChangesList').replaceChildren();return;}
-  const installedNow=data.changesFrom && data.installed && data.changesFrom!==data.installed;
-  $('updateChangesTitle').textContent=installedNow?'What changed in the update you installed':'What’s new since your version';
-  $('updateChangesList').replaceChildren(...sections.flatMap(section=>{
-    const heading=document.createElement('h4'),list=document.createElement('ul');
-    heading.textContent=section.title;
-    for(const item of section.items){const li=document.createElement('li');li.textContent=String(item);list.append(li);}
-    return [heading,list];
-  }));
-}
-async function updateAction(op) {
-  if(updateBusy)return;
-  if(op==='install-update' && (!updateAvailable || !confirm('Install this update? The service will restart and connections will be interrupted. Existing user data is preserved.')))return;
-  updateBusy=true;$('updateCheck').disabled=true;$('updateInstall').disabled=true;
-  if(op==='install-update')updateRestarting=true;
-  $('updateStatus').textContent=op==='install-update'?'Starting installation; the service may restart…':'Checking for updates…';
-  try {
-    const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op})});
-    const result=await response.json();
-    if(!response.ok)throw Error(result.error || result.message || `HTTP ${response.status}`);
-  } catch(error) {
-    updateRestarting=false;updateAvailable=false;$('updateCheck').disabled=false;
-    $('updateStatus').textContent=`Update request failed: ${error.message || error}`;
-    updateBusy=false;return;
-  }
-  updateStarting={previous:updateLastStatus,deadline:Date.now()+10000};
-  updateBusy=false;await updatePoll();
-}
-$('updateCheck').onclick=()=>updateAction('check-update');
-$('updateInstall').onclick=()=>updateAction('install-update');
-setInterval(()=>{if($('radio').open && $('radio').dataset.page==='updates')updatePoll();},2000);
-// End updates controller
 function hardwareSettingsPage(page) { return ['radio','device','contacts','advanced'].includes(page); }
 function selectSettingsPage(page) {
   if(hardwareSettingsPage(page) && !radioReady) page='connection';
   $('radio').dataset.page=page;
-  if(page==='updates')updatePoll();
   if(page==='groups')renderTrackGroupSettings();
-  if(page==='display')refreshServerProfiles();
   if(page==='contacts')loadContacts();
   for(const section of $('radio').querySelectorAll('[data-settings-page]')) section.hidden=section.dataset.settingsPage!==page;
   for(const tab of $('radioTabs').querySelectorAll('[data-settings-tab]')) tab.setAttribute('aria-pressed',String(tab.dataset.settingsTab===page));
@@ -3792,7 +3715,7 @@ function contactRow(c,heard){
   if(Number.isInteger(c.id))actions.append(contactButton('Show on timeline',()=>{$('radio').close();if(mode!=='timeline')view('timeline');showConversationTrack(c.id);}));
   if(c.hops!==null)actions.append(contactButton('Reset route',()=>contactAction('contact-reset-path',{key:c.key},`Resetting the route to ${c.name}…`),'Forget the learned route; the next message floods to find a new one'));
   if(c.messages)actions.append(contactButton('Delete history',async()=>{
-    if(await confirmRemoval({title:`Delete the messages with ${c.name}?`,text:`The ${messageCount(c.messages)} stored for ${c.name} ${isOrAre(c.messages)} deleted from this service, for every browser using it. ${c.name} stays a contact. This cannot be undone.`,action:'Delete history'}))
+    if(await confirmRemoval({title:`Delete the messages with ${c.name}?`,text:`The ${messageCount(c.messages)} stored for ${c.name} ${isOrAre(c.messages)} deleted from this browser. ${c.name} stays a contact. This cannot be undone.`,action:'Delete history'}))
       contactAction('clear-history',{key:c.key,confirm:'CLEAR'},`Deleting the messages with ${c.name}…`);
   },`Delete the ${messageCount(c.messages)} stored for this conversation`));
   actions.append(contactButton('Remove',async()=>{
@@ -3808,7 +3731,7 @@ function historyRow(h){
   details.textContent=[h.kind==='channel'?'Removed channel':'Removed contact',messageCount(h.messages),h.last?`last ${new Date(h.last*1000).toLocaleString()}`:''].filter(Boolean).join(' · ');
   preview.textContent=h.preview||'';main.append(name,details,preview);
   actions.append(contactButton('Delete history',async()=>{
-    if(await confirmRemoval({title:`Delete the history of ${h.name}?`,text:`The ${messageCount(h.messages)} kept from ${h.name} ${isOrAre(h.messages)} deleted from this service, for every browser using it. This cannot be undone.`,action:'Delete history'}))
+    if(await confirmRemoval({title:`Delete the history of ${h.name}?`,text:`The ${messageCount(h.messages)} kept from ${h.name} ${isOrAre(h.messages)} deleted from this browser. This cannot be undone.`,action:'Delete history'}))
       contactAction('clear-history',{history:h.history,confirm:'CLEAR'},`Deleting the history of ${h.name}…`);
   }));
   li.append(selectBox(historySelection,h.history,h.name,li),main,actions);return li;
@@ -3890,7 +3813,7 @@ $('contactsBulkUnfavourite').onclick=()=>bulkContactChange('unfavourite',contact
 $('contactsBulkResetRoute').onclick=()=>bulkContactChange('reset-route',contactSelection,'Resetting the routes of the selected contacts…');
 $('contactsBulkClearHistory').onclick=async()=>{
   const picked=selectedContacts(),messages=picked.reduce((n,c)=>n+(c.messages||0),0);if(!picked.length)return;
-  if(await confirmRemoval({title:`Delete the messages of ${picked.length} contact${picked.length===1?'':'s'}?`,text:`${messages?`The ${messageCount(messages)}`:'Any messages'} stored for the selected contacts ${isOrAre(messages||2)} deleted from this service, for every browser using it. They stay contacts. This cannot be undone.`,action:'Delete history'}))
+  if(await confirmRemoval({title:`Delete the messages of ${picked.length} contact${picked.length===1?'':'s'}?`,text:`${messages?`The ${messageCount(messages)}`:'Any messages'} stored for the selected contacts ${isOrAre(messages||2)} deleted from this browser. They stay contacts. This cannot be undone.`,action:'Delete history'}))
     bulkContactChange('clear-history',contactSelection,'Deleting the selected contacts’ messages…',{confirm:'CLEAR'});
 };
 $('contactsBulkRemove').onclick=async()=>{
@@ -3904,7 +3827,7 @@ $('contactsHeardDismissSelected').onclick=()=>bulkContactChange('dismiss',heardS
 $('contactsHistoriesDeleteSelected').onclick=async()=>{
   const picked=(contactsData?.histories||[]).filter(h=>historySelection.has(h.history));if(!picked.length)return;
   const messages=picked.reduce((n,h)=>n+h.messages,0);
-  if(!await confirmRemoval({title:`Delete ${picked.length} conversation histor${picked.length===1?'y':'ies'}?`,text:`The ${messageCount(messages)} kept from ${picked.length===1?picked[0].name:'the selected removed conversations'} ${isOrAre(messages)} deleted from this service, for every browser using it. This cannot be undone.`,action:'Delete history'}))return;
+  if(!await confirmRemoval({title:`Delete ${picked.length} conversation histor${picked.length===1?'y':'ies'}?`,text:`The ${messageCount(messages)} kept from ${picked.length===1?picked[0].name:'the selected removed conversations'} ${isOrAre(messages)} deleted from this browser. This cannot be undone.`,action:'Delete history'}))return;
   $('contactsStatus').textContent='Deleting the selected histories…';
   try{for(const h of picked)await action('clear-history',{history:h.history,confirm:'CLEAR'});$('contactsStatus').textContent=`Deleted ${messageCount(messages)}.`;historySelection.clear();}
   catch(err){$('contactsStatus').textContent=err.message||String(err);}
@@ -4337,60 +4260,6 @@ $('profileFile').onchange=async()=>{
   try{profile=parseProfile(await file.text());}catch(err){$('profileStatus').textContent=`Import failed: ${err.message}`;return;}
   await applyLoadedProfile(profile);
 };
-// The server keeps named profiles in its data folder, so every browser using it can load the same settings. Export
-// and Import stay for backups. Demo mode has no server to keep them.
-let serverProfiles=[];
-const profileNameHex=name=>[...new TextEncoder().encode(name)].map(b=>b.toString(16).padStart(2,'0')).join('');
-async function serverProfileError(response,fallback){
-  try{const body=await response.json();if(body?.error)return body.error;}catch{}
-  return fallback;
-}
-async function refreshServerProfiles(select){
-  const list=$('profileServerList'),wanted=select??list.value;
-  serverProfiles=[];
-  if(live)try{const response=await fetch('/api/profiles',{cache:'no-store'});if(response.ok)serverProfiles=await response.json();}catch{}
-  const options=serverProfiles.map(p=>{const option=document.createElement('option');option.value=p.name;option.textContent=`${p.name} · ${new Date(p.saved*1000).toLocaleString()}`;return option;});
-  if(!options.length){const option=document.createElement('option');option.value='';option.textContent=live?'No profiles saved yet':'Needs a Farscape server';options.push(option);}
-  list.replaceChildren(...options);
-  if(serverProfiles.some(p=>p.name===wanted))list.value=wanted;
-  for(const id of ['profileServerList','profileLoadServer','profileDeleteServer'])$(id).disabled=!serverProfiles.length;
-}
-// Picking a saved profile puts its name in the box, so saving again updates it.
-$('profileServerList').onchange=()=>{$('profileServerName').value=$('profileServerList').value;};
-async function postServerProfile(body){
-  const response=await fetch('/api/profile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!response.ok)throw new Error(await serverProfileError(response,`the server answered ${response.status}`));
-}
-$('profileSaveServer').onclick=async()=>{
-  if(!live){$('profileStatus').textContent='Saving to the server needs a Farscape server; demo mode has none.';return;}
-  const name=$('profileServerName').value.trim();
-  if(!name){$('profileStatus').textContent='Type a name for the profile first.';$('profileServerName').focus();return;}
-  await refreshServerProfiles();
-  if(serverProfiles.some(p=>p.name===name) && !confirm(`Replace the profile “${name}” saved on the server with this browser’s settings?`))return;
-  const profile=await currentProfile();if(!profile)return;
-  $('profileStatus').textContent=`Saving “${name}” to the server…`;
-  try{await postServerProfile({name,profile});$('profileStatus').textContent=`Saved “${name}” to the server.`;}
-  catch(err){$('profileStatus').textContent=`Save failed: ${err instanceof TypeError?'the server could not be reached':err.message}.`;}
-  await refreshServerProfiles(name);
-};
-$('profileLoadServer').onclick=async()=>{
-  const name=$('profileServerList').value;if(!live || !name)return;
-  let profile,saved;
-  try{
-    const response=await fetch(`/api/profile?name=${profileNameHex(name)}`,{cache:'no-store'});
-    if(!response.ok){$('profileStatus').textContent=`Load failed: ${await serverProfileError(response,`the server answered ${response.status}`)}.`;return;}
-    const text=await response.text();
-    profile=parseProfile(text);saved=Date.parse(JSON.parse(text).exported);
-  }catch(err){$('profileStatus').textContent=`Load failed: ${err instanceof TypeError?'the server could not be reached':err.message}`;return;}
-  await applyLoadedProfile(profile,`the profile “${name}” saved on the server${Number.isFinite(saved)?` on ${new Date(saved).toLocaleString()}`:''}`);
-};
-$('profileDeleteServer').onclick=async()=>{
-  const name=$('profileServerList').value;if(!live || !name)return;
-  if(!confirm(`Delete the profile “${name}” from the server? Browsers that loaded it keep their settings.`))return;
-  try{await postServerProfile({name,delete:true});$('profileStatus').textContent=`Deleted “${name}” from the server.`;}
-  catch(err){$('profileStatus').textContent=`Delete failed: ${err instanceof TypeError?'the server could not be reached':err.message}.`;}
-  await refreshServerProfiles();
-};
 $('profileReset').onclick=async()=>{
   if(!confirm('Reset every setting to its default: theme, display, clock, gestures, shortcuts, track layout, groups, emojis and sounds? Favourite messages are kept. Export a profile first if you may want them back. The page will reload.'))return;
   try{await applyProfileConversations({},true);}catch(err){$('profileStatus').textContent=`Reset failed while clearing emojis and sounds: ${err.message||err}`;return;}
@@ -4423,14 +4292,14 @@ $('radioButton').onclick=()=>{ for (const el of $('radio').querySelectorAll('[da
 function command(id,op,fields=()=>({})) {
   $(id).onclick=async()=>{try{await action(op,fields());$('radioError').textContent='Request queued';await refresh();}catch(err){$('radioError').textContent=err.message;}};
 }
-command('connect','connect',()=>({transport:$('transport').value,endpoint:$('transport').value==='tcp'?$('endpoint').value.trim():$('devices').value,pin:Number($('pin').value)}));
-command('disconnect','disconnect'); command('forget','forget'); command('scan','scan'); command('syncClock','clock'); command('advert','advert'); command('floodAdvert','advert',()=>({flood:true})); command('saveName','name',()=>({name:$('nodeName').value}));
+command('connect','connect',()=>({transport:$('transport').value,endpoint:$('devices').value}));
+command('disconnect','disconnect'); command('forget','forget'); command('syncClock','clock'); command('advert','advert'); command('floodAdvert','advert',()=>({flood:true})); command('saveName','name',()=>({name:$('nodeName').value}));
 for (const id of ['nodeName','frequency','bandwidth','sf','cr','power','lat','lon','repeat']) $(id).addEventListener('input',()=>$(id).dataset.edited='1');
 command('saveRf','rf',()=>({frequency:Math.round($('frequency').valueAsNumber*1000),bandwidth:Math.round($('bandwidth').valueAsNumber*1000),sf:$('sf').valueAsNumber,cr:$('cr').valueAsNumber,power:$('power').valueAsNumber,repeat:$('repeat').checked}));
 command('saveLocation','location',()=>({lat:$('lat').valueAsNumber,lon:$('lon').valueAsNumber}));
 command('savePin','pin',()=>({pin:/^(0|[1-9]\d{5})$/.test($('newPin').value) ? Number($('newPin').value) : null}));
 command('readClock','read-clock'); command('refreshContacts','refresh-contacts');
-refresh(); setInterval(()=>{refresh();if($('radio').open && $('transport').value!=='tcp')devices().catch(()=>{});},1500);
+refresh(); setInterval(()=>{refresh();if($('radio').open)devices().catch(()=>{});},1500);
 
 const advanced = $('advanced');
 let settingsSignature = '';
@@ -4488,7 +4357,7 @@ async function loadSettings() {
     const n=field(row,`Slot ${slot}`,name), key=field(row,'Channel key','','password');
     run(row,name?'Save channel':'Add channel','channel',()=>({slot,name:n.value,key:key.value}));
     if(name){button(row,'Reveal key',async()=>{if(ask('REVEAL','Show this channel key over the LAN?')){const d=await action('channel-key',{slot,confirm:'REVEAL'}); key.value=d.key;key.type='text';}});
-      button(row,'Remove from radio',async()=>{const answer=await confirmRemoval({title:`Remove ${name}?`,text:`${name} is removed from the radio; you can add it again with its key or #name.`,history:'Also delete its message history from this service'});if(answer) await queue('channel',{slot,remove:true,confirm:'REMOVE',clearHistory:answer.clearHistory});});}
+      button(row,'Remove from radio',async()=>{const answer=await confirmRemoval({title:`Remove ${name}?`,text:`${name} is removed from the radio; you can add it again with its key or #name.`,history:'Also delete its message history from this browser'});if(answer) await queue('channel',{slot,remove:true,confirm:'REMOVE',clearHistory:answer.clearHistory});});}
     // Keep a slot's buttons together beside its fields instead of wrapping under the name.
     const actions=element('div','','channel-slot-actions');actions.append(...row.querySelectorAll(':scope>button'));row.append(actions);
   }

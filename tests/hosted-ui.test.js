@@ -100,12 +100,13 @@ for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }]) {
       // The service runs from a worker's ticks, which keep coming while the tab is hidden.
       await page.waitForFunction(() => window.FarscapeHosted.clock() === 'worker');
 
-      // What a browser can't do is hidden: TCP, scanning, the PIN, updates, the e-reader page.
+      // Settings → Connection offers USB and Bluetooth, the backup, and the profile Export and Import.
       await openSettings(page, mode.touch);
       assert.deepEqual(await page.$$eval('#transport option', os => os.map(o => o.value)), ['serial', 'ble']);
-      for (const id of ['#scan', '#pinLabel', '#endpointLabel', '#kindleTab', '[data-settings-tab="updates"]'])
-        assert.equal(await page.isVisible(id), false, id + ' is hidden');
       assert.ok(await page.isVisible('#hostedData'), 'backup section shown');
+      await page.click('[data-settings-tab="display"]');
+      assert.ok(await page.isVisible('#profileExport') && await page.isVisible('#profileImport'), 'profile export and import shown');
+      await page.click('[data-settings-tab="connection"]');
 
       // Connect: the browser's picker (here, the fake) hands over the radio.
       await page.selectOption('#transport', 'serial');

@@ -133,7 +133,7 @@ test('the whole service runs in the browser build: connect, sync, send, and keep
   const s = core.service;
   s.start();
   assert.equal(JSON.parse(s.state()).connection, 'Disconnected');
-  assert.deepEqual(s.action({ op: 'scan' }), { status: 400, body: { error: 'Use Connect radio to choose your radio' } });
+  assert.deepEqual(s.action({ op: 'connect', transport: 'serial', endpoint: 'x' }), { status: 400, body: { error: 'Use Connect radio to choose your radio' } });
 
   const opts = { messages: [channelPost(0, 'Gary: Good morning mesh!', 1_790_000_000)] };
   const port = serialPort(opts);

@@ -64,11 +64,8 @@ test('Display settings offer export, import and reset, and the reload does not s
  assert.match(apply,/const mode=withSounds\?\(wanted\.mode\|\|'default'\):record\.mode;/,'a layout import keeps each sound');
 });
 
-test('named profiles can be saved to, loaded from and deleted on the server, alongside export and import',()=>{
- for(const id of ['profileServerList','profileServerName','profileSaveServer','profileLoadServer','profileDeleteServer'])assert.ok(html.includes(`id="${id}"`),id);
- assert.match(app,/await postServerProfile\(\{name,profile\}\)/,'saving posts the same profile Export writes, under its name');
- assert.match(app,/await postServerProfile\(\{name,delete:true\}\)/);
- assert.match(app,/fetch\(`\/api\/profile\?name=\$\{profileNameHex\(name\)\}`/,'loading asks for it by name');
- assert.match(app,/profile=parseProfile\(text\)/,'a loaded profile passes the same checks as an imported file');
- assert.match(app,/await applyLoadedProfile\(profile,/,'and is applied the same way');
+test('profiles are kept as files: Export and Import, with nothing stored on a server',()=>{
+ for(const id of ['profileExport','profileImport','profileReset','profileFile'])assert.ok(html.includes(`id="${id}"`),id);
+ assert.doesNotMatch(html,/profileServer/);
+ assert.doesNotMatch(app,/\/api\/profile/);
 });

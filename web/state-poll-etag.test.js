@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
-const server=readFileSync(new URL('../src/web.rs',import.meta.url),'utf8');
 const source=app.slice(app.indexOf("let signature = '', refreshing = false;"),app.indexOf('async function devices()'));
 const connectionIndicator=app.slice(app.indexOf('function setConnectionIndicator('),app.indexOf('const messageActionCopy='));
 function harness(fetchImpl,view) {
@@ -38,10 +37,4 @@ test('changed state replaces the ETag and re-renders',async()=>{
  const {context}=harness(async(url,init)=>{requests.push(init.headers?.['If-None-Match']);return replies.shift();},()=>renders++);
  await context.refresh();await context.refresh();await context.refresh();
  assert.deepEqual(requests,[undefined,'"a-1"','"b-2"']);assert.equal(renders,2);assert.equal(context.data.length,2);
-});
-test('state and static assets are served with validators rather than no-store',()=>{
- const stateRoute=server.slice(server.indexOf('"/api/state" => {'),server.indexOf('"/api/settings"'));
- assert.match(stateRoute,/respond_validated\(/);
- assert.match(server,/ASSETS\.iter\(\)\.find[\s\S]{0,200}respond_validated\(/);
- assert.match(server,/"Cache-Control", "no-cache"/);
 });

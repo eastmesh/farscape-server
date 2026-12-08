@@ -2,53 +2,24 @@
 name = "meshcore-web"
 version = "0.9.0-beta"
 edition = "2021"
-description = "Farscape web client for MeshCore companion radios over USB serial, Bluetooth LE, or TCP"
+description = "Farscape: a MeshCore companion-radio client that runs in the browser (USB or Bluetooth)"
 license = "GPL-3.0-only"
 
-# The shared core; hosted/ builds it for the browser (see docs/service-discovery.html).
+# The companion service; hosted/ builds it for the browser.
 [lib]
 name = "meshcore_web"
 path = "src/lib.rs"
 
-[[bin]]
-name = "meshcore-rust-client"
-path = "src/main.rs"
-
 [dependencies]
 serde_json = "1"
 
-# The HTTP server and the system random source. In the browser the page supplies randomness.
+# Native builds (for cargo test) take random bytes and the time zone from the system; in the
+# browser the page supplies them.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom = "0.3"
-tiny_http = "0.12"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# Windows: WinRT Bluetooth LE + Win32 serial/registry, from Microsoft's own bindings.
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
-    "Devices_Bluetooth",
-    "Devices_Bluetooth_Advertisement",
-    "Devices_Bluetooth_GenericAttributeProfile",
-    "Devices_Enumeration",
-    "Foundation",
-    "Foundation_Collections",
-    "Storage_Streams",
-    "Win32_Foundation",
-    "Win32_Storage_FileSystem",
-    "Win32_Devices_Communication",
-    "Win32_System_Registry",
-    "Win32_Security",
-    "Win32_System_IO",
-] }
-
-# macOS: CoreBluetooth via objc2 (objc2 is already pulled in by the windowing layer).
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSError", "NSUUID", "NSDictionary", "NSValue", "NSObject"] }
-objc2-core-bluetooth = { version = "0.3", features = ["CBCentralManager", "CBPeripheral", "CBService", "CBCharacteristic", "CBUUID", "CBAdvertisementData", "CBManager", "CBPeer", "CBAttribute", "dispatch2"] }
-dispatch2 = "0.3"
 
 [profile.release]
 opt-level = "s"
@@ -56,7 +27,3 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
-
-# tiny_http 0.12.0 with a fix so connections opened together are all served: see vendor/tiny_http/VENDORED.md.
-[patch.crates-io]
-tiny_http = { path = "vendor/tiny_http" }

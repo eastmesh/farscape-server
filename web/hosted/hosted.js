@@ -1,15 +1,12 @@
 "use strict";
-// Hosted mode (docs/service-discovery.html): Farscape served as static files, with the visitor's
-// own radio connected to this page over USB (Web Serial) or Bluetooth (Web Bluetooth).
+// Farscape in the browser: the page is served as static files, and the visitor's own radio
+// connects to it over USB (Web Serial) or Bluetooth (Web Bluetooth).
 //
-// The interface (app.js) is the same as the installed service's. It talks to the service only
-// through fetch('/api/...'); this script answers those requests from the companion service
-// compiled to WebAssembly (core.js), so app.js runs unchanged. It also:
+// The interface (app.js) talks to the companion service only through fetch('/api/...'); this
+// script answers those requests from the service compiled to WebAssembly (core.js). It also:
 // - opens the radio when the visitor presses Connect, and reopens a saved one when it can,
 // - keeps the service's files in IndexedDB, with a backup and restore in Settings → Connection,
-// - lets only one tab at a time run the service,
-// - hides what a browser can't do (TCP, Bluetooth scanning, updates, server-side profiles and
-//   the e-reader page).
+// - lets only one tab at a time run the service.
 //
 // Loaded with defer, after core.js and transports.js and before app.js.
 (function(){
@@ -183,9 +180,6 @@
         } catch(e){
           return json(400,{error:e && e.name==='NotFoundError'?'No radio was chosen':(e&&e.message||String(e))});
         }
-      case 'scan':
-        // The browser's own list finds Bluetooth radios when Connect is pressed.
-        return json(202,{accepted:true});
       case 'disconnect': case 'forget': {
         await dropLink();
         const r=svc.action(body); pump(); save();
@@ -207,12 +201,9 @@
         case '/api/contacts': return json(200,svc.contacts());
         case '/api/settings': { const s=svc.settings(); return s==='{}'?json(404,{error:'Not connected'}):json(200,s); }
         case '/api/devices': return json(200,await devices());
-        // No updater, and no profiles kept on a server: Export and Import keep settings.
-        case '/api/update': case '/api/profiles': case '/api/profile': return json(404,{error:'Not available in the browser version'});
       }
     }
     if(method==='POST' && path==='/api/action') return action(body);
-    if(method==='POST' && path==='/api/profile') return json(404,{error:'Profiles are not kept on a server in the browser version; use Export instead.'});
     return json(404,{error:'Not found'});
   }
 
@@ -261,46 +252,16 @@
 
   // ---------------------------------------------------------------- the interface
 
-  function adaptPage(){
-    const style=document.createElement('style');
-    style.textContent=[
-      // TCP, scanning and the PIN box don't apply: the browser's own list finds radios and
-      // the operating system asks for a Bluetooth PIN.
-      '#endpointLabel,#scan,#pinLabel,#kindleTab,[data-settings-tab="updates"]{display:none!important}',
-      '.hosted-notice{position:relative;z-index:50;display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;padding:8px 14px;background:#3a2b12;color:#f6e7c1;border-bottom:1px solid #6b5426;font-size:14px}',
-      '.hosted-notice p{margin:0;flex:1 1 280px}',
-      '.hosted-notice button{font:inherit}',
-      '#hostedData p{margin:.4em 0}',
-    ].join('\n');
-    document.head.append(style);
-    const tcp=document.querySelector('#transport option[value="tcp"]');
-    if(tcp) tcp.remove();
+  /** Choose the transport this browser has, and wire up Settings → Connection → Data in this browser. */
+  function setUpPage(){
     const transport=document.getElementById('transport');
     if(transport) transport.value=support.usb||!support.bluetooth?'serial':'ble';
-    const serverProfiles=document.getElementById('profileServerList');
-    const box=serverProfiles && serverProfiles.closest('fieldset');
-    if(box) box.hidden=true;
-    const connectHelp=document.querySelector('[data-settings-page="connection"] .settings-actions + p.muted');
-    if(connectHelp) connectHelp.textContent='Your radio connects straight to this browser by USB or Bluetooth; nothing is sent to the website. Choose a radio and press Connect. A radio is saved once it answers, and is reopened when you come back where the browser allows it (USB radios this site may use; Bluetooth while the page stays open).';
-    const page=document.querySelector('[data-settings-page="connection"]');
-    if(page){
-      const data=document.createElement('fieldset');
-      data.id='hostedData';
-      const legend=document.createElement('legend'); legend.textContent='Data in this browser';
-      const about=document.createElement('p'); about.className='muted';
-      about.textContent='Message history, contacts, channels and saved room logins are kept in this browser only. Download a backup now and then: clearing site data, or a browser short of space, can remove them. Display settings are saved with Export in Display settings.';
-      const actions=document.createElement('div'); actions.className='settings-actions';
-      const down=document.createElement('button'); down.type='button'; down.id='hostedBackup'; down.textContent='Download backup';
-      const up=document.createElement('button'); up.type='button'; up.id='hostedRestore'; up.textContent='Restore backup…';
-      const input=document.createElement('input'); input.type='file'; input.accept='application/json,.json'; input.hidden=true; input.id='hostedRestoreFile';
-      const status=document.createElement('p'); status.id='hostedDataStatus'; status.className='muted'; status.setAttribute('aria-live','polite');
-      down.onclick=()=>backup().then(()=>{ status.textContent='Backup downloaded.'; },e=>{ status.textContent='Backup failed: '+(e&&e.message||e); });
-      up.onclick=()=>input.click();
-      input.onchange=()=>{ if(input.files[0]) restore(input.files[0]); input.value=''; };
-      actions.append(down,up,input);
-      data.append(legend,about,actions,status);
-      page.append(data);
-    }
+    const down=document.getElementById('hostedBackup'), up=document.getElementById('hostedRestore');
+    const input=document.getElementById('hostedRestoreFile'), status=document.getElementById('hostedDataStatus');
+    if(!down) return;
+    down.onclick=()=>backup().then(()=>{ status.textContent='Backup downloaded.'; },e=>{ status.textContent='Backup failed: '+(e&&e.message||e); });
+    up.onclick=()=>input.click();
+    input.onchange=()=>{ if(input.files[0]) restore(input.files[0]); input.value=''; };
   }
 
   // ---------------------------------------------------------------- start
@@ -367,7 +328,7 @@
     if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register(new URL('../sw.js',here).href).catch(()=>{});
   }
 
-  adaptPage();
+  setUpPage();
   const ready=boot().catch(e=>{
     blocked='Farscape could not start in this browser: '+(e&&e.message||e);
     notice('hostedStartNotice',blocked);

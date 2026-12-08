@@ -317,14 +317,14 @@ impl App {
 
     /// A whole frame the page read from the radio; handled on the next `tick`.
     pub fn page_frame(&mut self, frame: Vec<u8>) {
-        if matches!(self.target, Some(Target::Page { .. })) && self.link.is_some() {
+        if self.link.is_some() {
             let _ = self.events_tx.send((self.link_gen, LinkEvent::Frame(frame)));
         }
     }
 
     /// The page lost the radio (unplugged, out of range, or closed by the visitor).
     pub fn page_closed(&mut self, error: Option<String>) {
-        if matches!(self.target, Some(Target::Page { .. })) && self.link.is_some() {
+        if self.link.is_some() {
             let _ = self.events_tx.send((self.link_gen, LinkEvent::Closed(error)));
         }
     }
