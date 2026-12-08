@@ -64,7 +64,7 @@ test('each new style gives buttons, inputs, bubbles, chat and dialogs its own sh
 test('small-screen ruler zoom and header icons keep touch targets',()=>{
   assert.doesNotMatch(html,/id="trackSearch"/);
   assert.match(html,/@media\(max-width:580px\)\{#zoomSlider\{min-height:44px\}\}/);
-  assert.match(html,/#pageHeader :is\(#chatTab,#timelineTab,#kindleTab,#radioButton\)\{[^}]*width:44px;height:44px/);
+  assert.match(html,/#pageHeader :is\(#chatTab,#timelineTab,#radioButton\)\{[^}]*width:44px;height:44px/);
   assert.match(html,/@media\(max-height:500px\) and \(orientation:landscape\)\{#zoomSlider\{min-height:44px\}\}/);
 });
 

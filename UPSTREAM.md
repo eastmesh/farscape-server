@@ -1,5 +1,9 @@
 # Rust Desktop Client for MeshCore
 
+> **Historical notes.** This is the README of the upstream desktop client Farscape grew from, kept for its
+> history, acknowledgements and licensing. Farscape now runs in the browser only; its installers, native
+> transports and diagnostics described below are not in this repository. See [README.md](README.md).
+
 A small, fast native desktop client for [MeshCore](https://github.com/meshcore-dev/MeshCore)
 companion radios. It runs on Linux, Windows and macOS, and connects over **USB serial** or **Bluetooth LE**.
 
@@ -119,4 +123,4 @@ GNU General Public License v3.0; see [LICENSE](LICENSE).
 
 The app uses open-source libraries and fonts under their own licences, listed with their full texts in
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). That file is included in every package. Regenerate it with
-`python3 tools/third_party_notices.py` after changing dependencies; the release workflow fails if it is out of date.
+`python3 tools/third_party_notices.py` after changing dependencies; CI fails if it is out of date.

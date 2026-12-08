@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(__dirname+'/app.js','utf8');
-const code=source.slice(source.indexOf('function styleMessageActionsForTrack('),source.indexOf('function showMessageActionsBubble('));
+const code=source.slice(source.indexOf('function styleMessageActionsForTrack('),source.indexOf('function showMessageActionsBubble('))+source.slice(source.indexOf('function messageSampleClip('),source.indexOf('function styleMessageActionsForTrack('));
 test('DM and room popups sample the selected sender, including grouped messages and failures',()=>{
  for(const kind of ['dm','room']){
   const values={},sample={style:{setProperty(k,v){values[k]=v}},classList:{toggle(k,v){values[k]=v}},remove(){values.removed=true}};

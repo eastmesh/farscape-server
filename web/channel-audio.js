@@ -15,7 +15,7 @@ function createDetector(){
  }};
 }
 let sharedAudioContext,sharedAudioContextCtor;
-function getAudioContext(env){const Ctor=env.AudioContext||env.webkitAudioContext;if(!Ctor)return null;if(!sharedAudioContext||sharedAudioContextCtor!==Ctor){sharedAudioContext=new Ctor();sharedAudioContextCtor=Ctor;}return sharedAudioContext;}
+function getAudioContext(env){const Ctor=env.AudioContext;if(!Ctor)return null;if(!sharedAudioContext||sharedAudioContextCtor!==Ctor){sharedAudioContext=new Ctor();sharedAudioContextCtor=Ctor;}return sharedAudioContext;}
 async function unlock(env=globalThis){const context=getAudioContext(env);if(!context)return false;if(context.state!=='running')await context.resume();return context.state==='running';}
 function withTimeout(promise,timeoutMs){let timer;return Promise.race([Promise.resolve(promise),new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Audio playback timed out')),timeoutMs);})]).finally(()=>clearTimeout(timer));}
 async function playElement(blob,env,timeoutMs){

@@ -7,11 +7,11 @@ test('floating composer derives its look from the destination timeline message b
  assert.match(html,/timeline-compose-bubble textarea\{[^}]*background:transparent/);
 });
 test('a growing composer remains visible near the bottom of the screen',()=>{
- const code=js.slice(js.indexOf('function keepTimelineComposerVisible('),js.indexOf('function openTimelineComposer('));const ctx={Math,Number};vm.createContext(ctx);vm.runInContext(code,ctx);
+ const code=js.slice(js.indexOf('function keepTimelineComposerVisible('),js.indexOf('function openTimelineComposer('))+js.slice(js.indexOf('function messageSampleClip('),js.indexOf('function styleMessageActionsForTrack('));const ctx={Math,Number};vm.createContext(ctx);vm.runInContext(code,ctx);
  const bubble={style:{top:'700px'},offsetHeight:180};ctx.keepTimelineComposerVisible(bubble,800);assert.equal(bubble.style.top,'612px');
 });
 test('sample uses the intended track and copies its computed appearance',()=>{
- const code=js.slice(js.indexOf('function styleTimelineComposer('),js.indexOf('function openTimelineComposer('));let appended=false,removed=false;const copied={};
+ const code=js.slice(js.indexOf('function styleTimelineComposer('),js.indexOf('function openTimelineComposer('))+js.slice(js.indexOf('function messageSampleClip('),js.indexOf('function styleMessageActionsForTrack('));let appended=false,removed=false;const copied={};
  const sample={style:{setProperty(k,v){this[k]=v}},remove(){removed=true}};const lane={append(e){assert.equal(e,sample);appended=true}};
  const rows=[{dataset:{trackKey:'channel:4'},querySelector(){throw Error('wrong track')}},{dataset:{trackKey:'channel:7'},querySelector(){return lane}}];
  const ctx={document:{createElement:()=>sample},trackKind:()=> 'channel',trackKey:(kind,id)=>`${kind}:${id}`,$:id=>id==='board'?{querySelectorAll:()=>rows}:{value:'Alice'},data:[],live:true,contactPreferenceIds:new Map(),setSenderBubbleColor:(style)=>style.setProperty('--bubble-color','hsl(60 65% 50%)'),getComputedStyle:el=>({getPropertyValue:p=>`computed-${p}`})};vm.createContext(ctx);vm.runInContext(code,ctx);
@@ -20,7 +20,7 @@ test('sample uses the intended track and copies its computed appearance',()=>{
 test('the reply box takes the look our message will have after sending, not the replied-to message',()=>{
  const reply=js.slice(js.indexOf('messageActionReply.onclick='),js.indexOf('function styleTimelineComposer('));
  assert.match(reply,/openTimelineComposer\(message\[0\],/,'reply opens the floating composer, which samples an outgoing message');
- const code=js.slice(js.indexOf('function styleTimelineComposer('),js.indexOf('function openTimelineComposer('));let marked;const copied={};
+ const code=js.slice(js.indexOf('function styleTimelineComposer('),js.indexOf('function openTimelineComposer('))+js.slice(js.indexOf('function messageSampleClip('),js.indexOf('function styleMessageActionsForTrack('));let marked;const copied={};
  const sample={style:{setProperty(k,v){this[k]=v}},remove(){}};const lane={append(){}};
  const rows=[{dataset:{trackKey:'dm:3'},querySelector:()=>lane}];
  const ctx={document:{createElement:()=>sample},trackKind:()=>'dm',trackKey:(kind,id)=>`${kind}:${id}`,$:()=>({querySelectorAll:()=>rows}),contactPreferenceIds:new Map(),

@@ -1,5 +1,6 @@
 //! Small self-contained helpers: hex, base64, SHA-256, time formatting, paths.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn hex(b: &[u8]) -> String {
@@ -228,8 +229,51 @@ pub fn hashtag_secret(name: &str) -> [u8; 16] {
     sha256(name.as_bytes())[..16].try_into().unwrap()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// In the browser build (hosted mode) the page supplies clocks, the time zone and randomness:
+/// `SystemTime::now()`, `Instant::now()` and the system random source don't exist on
+/// wasm32-unknown-unknown. `web/hosted/core.js` provides these imports.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod js {
+    #[link(wasm_import_module = "farscape")]
+    extern "C" {
+        /// `Date.now()`.
+        pub fn now_ms() -> f64;
+        /// `performance.now()`: milliseconds that never go backwards.
+        pub fn mono_ms() -> f64;
+        /// Local offset from UTC in seconds at the given UTC time, in seconds.
+        pub fn utc_offset(t: f64) -> f64;
+        /// Fill `len` bytes at `ptr` with `crypto.getRandomValues`; returns 0 on success.
+        pub fn random_fill(ptr: *mut u8, len: usize) -> u32;
+    }
+}
+
+/// Fill `buf` from the system's secure random source.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn random(buf: &mut [u8]) -> Result<(), String> {
+    getrandom::fill(buf).map_err(|e| e.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn random(buf: &mut [u8]) -> Result<(), String> {
+    match unsafe { js::random_fill(buf.as_mut_ptr(), buf.len()) } {
+        0 => Ok(()),
+        _ => Err("no secure random source in this browser".into()),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn now() -> u64 {
+    (unsafe { js::now_ms() } / 1000.0).max(0.0) as u64
+}
+
+#[cfg(target_arch = "wasm32")]
+fn utc_offset(t: u64) -> i64 {
+    unsafe { js::utc_offset(t as f64) as i64 }
 }
 
 // ---------------------------------------------------------------- time formatting
@@ -318,6 +362,14 @@ pub fn duration(secs: u32) -> String {
 
 // ---------------------------------------------------------------- data directory
 
+/// Where history, caches and settings live. In the browser this is only a name: `files` keeps
+/// the data in memory and the page stores it.
+#[cfg(target_arch = "wasm32")]
+pub fn data_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from("meshcore-client")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn data_dir() -> std::path::PathBuf {
     use std::env::var_os;
     use std::path::PathBuf;

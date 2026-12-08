@@ -60,12 +60,12 @@ test('channel reply mentions the sender without losing draft; DM reply stays pri
 });
 test('pressing and holding a timeline message enlarges it into a large swipeable bubble scoped to its channel',()=>{
  for(const id of ['messageZoomDialog','messageZoomBubble','messageZoomBody','messageZoomPrevious','messageZoomNext']) assert.match(html,new RegExp(`id="${id}"`));
- assert.match(app,/b\.longPressTriggered=true;window\.getSelection\?\.\(\)\?\.removeAllRanges\(\);openMessageZoom\(b\.renderedMessage\);\},550\);/,'a hold enlarges the message');
- assert.equal((app.match(/if\(doubleClickEnabled\)\{[^\n]*?showMessageActionsBubble\(b\.renderedMessage,b\);/g)||[]).length,2,'dblclick and the second click open Copy/Reply/Favourite');
+ assert.match(app,/b\.longPressTriggered=true;window\.getSelection\?\.\(\)\?\.removeAllRanges\(\);holdAction\(\);\},550\);/,'a hold enlarges the message');
+ assert.equal((app.match(/clickTimer=0;doubleAction\(\);/g)||[]).length,2,'dblclick and the second click open Copy/Reply/Favourite');
  assert.match(app,/\$\('messageZoomBubble'\)\.addEventListener\('dblclick',[^\n]*showMessageZoomActions\(\);\}\);/,'inside the enlarged view, double-click opens the actions');
  assert.match(html,/\.message-zoom-bubble\{[^}]*padding:8px 14px/,'tighter padding');
  assert.doesNotMatch(html+app,/messageActionEnlarge/,'the actions bubble has no Enlarge button');
- assert.match(app,/const buttons=\[messageActionCopy,messageActionReply,messageActionFavorite\];/);
+ assert.match(app,/const buttons=\[\.\.\.\(canRetryMessage\(message\)\?\[messageActionRetry\]:\[\]\),messageActionCopy,messageActionReply,messageActionFavorite\];/);
  const nav=app.slice(app.indexOf('function navigateMessageZoom('),app.indexOf('function closeMessageZoom('));
  assert.match(nav,/readerAdjacentMessage\(data,zoomMessage,direction\)/);
  assert.match(app,/readerSwipeDirection\(e\.clientX-zoomSwipe\.x,e\.clientY-zoomSwipe\.y\)/);
@@ -99,7 +99,8 @@ test('the enlarged message has no header, backdrop or hint, and a click off the 
 test('reply mode turns the big bubble into a big reply bubble',()=>{
  const form=html.slice(html.indexOf('<form id="messageZoomReply"'),html.indexOf('</form>',html.indexOf('<form id="messageZoomReply"')));
  assert.match(form,/class="message-zoom-bubble message-zoom-reply" hidden/);
- for(const id of ['messageZoomReplyTo','messageZoomReplyQuote','messageZoomReplyInput','messageZoomReplyHint','messageZoomReplyCancel','messageZoomReplySend'])assert.match(form,new RegExp(`id="${id}"`),id);
+ assert.match(form,/id="messageZoomReplyInput"/);assert.doesNotMatch(form,/<blockquote|messageZoomReplyQuote/,'the replied-to message is not quoted');
+ assert.doesNotMatch(form,/<button|<small/,'reply mode has no buttons or hint line');assert.match(form,/enterkeyhint="send"/);
  const open=app.slice(app.indexOf('function openMessageZoomReply('),app.indexOf('function closeMessageZoomReply('));
  assert.match(open,/styleAsOutgoingMessage\(message\[0\],form,/,'the reply bubble takes the outgoing colours');
  assert.match(open,/\$\('messageZoomBubble'\)\.hidden=true;form\.hidden=false;\$\('messageZoomDialog'\)\.classList\.add\('replying'\);/);
@@ -109,7 +110,7 @@ test('reply mode turns the big bubble into a big reply bubble',()=>{
  assert.match(app,/dialog\.style\.height=`\$\{viewport\.height\}px`;/,'the view follows the visible viewport above an on-screen keyboard');
  const send=app.slice(app.indexOf('async function sendMessageZoomReply('),app.indexOf("$('messageZoomReply').addEventListener('submit'"));
  assert.match(send,/readerHasReplyText\(original,input\.dataset\.replyPrefix\|\|''\)/,'a bare @mention is not sent');
- assert.match(send,/if\(live\)await action\('send',\{destination,text\}\);/);
+ assert.match(send,/if\(live\)await sendMessageParts\(destination,text,sendProgress\(destination\)\);/,'long replies are split');
  assert.match(send,/closeMessageZoomReply\(\);/,'after sending, the bubble returns to the message');
  assert.match(app,/window\.handleComposerShortcut\(e,'reply',sendMessageZoomReply,/);
  const dismiss=load('dismissMessageZoom',{});assert.ok(dismiss);
@@ -117,4 +118,11 @@ test('reply mode turns the big bubble into a big reply bubble',()=>{
  const layered=runInNewContext('('+app.match(/function dismissMessageZoom\(\)\{[^]*?\n\}/)[0]+')',ctx);
  layered();ctx.zoomReplying=false;layered();assert.deepEqual(calls,['reply','zoom'],'Escape leaves reply mode before closing');
  assert.match(app,/function navigateMessageZoom\(direction\)\{\n  if\(zoomReplying\)return;/);
+});
+test('the large view can write a new message to a track, with no quoted message',()=>{
+ assert.match(html,/<select id="trackClickAction"><option value="select">Selects it \(double click focuses it\)<\/option><option value="compose">Writes a message \(double click for the large bubble\)<\/option><\/select>/);
+ const open=app.slice(app.indexOf('function openMessageZoomCompose('),app.indexOf('function openMessageZoomReply('));
+ assert.match(open,/input\.value=timelineComposerDrafts\.get\(key\)\|\|'';/,'shares drafts with the floating composer');
+ assert.match(app,/if\(restore && composing\)closeMessageZoom\(\);/,'leaving a new message closes the view');
+ assert.match(app,/form\.dataset\.compose\?\{drafts:timelineComposerDrafts,key:form\.dataset\.destination\}:\{drafts:timelineReplyDrafts,key:form\.dataset\.replyKey\}/);
 });

@@ -10,13 +10,13 @@ function harness() {
   const row = { dataset: { trackKey: 'channel:1' } };
   const lane = { clientWidth: 100, dataset: { channel: '1' }, getBoundingClientRect: () => ({ left: 0, right: 100 }), closest: () => row };
   const board = { addEventListener: (type, fn) => handlers[type] = fn, setPointerCapture() {}, classList: { add() {}, remove() {} } };
-  const ctx = { board, drag: undefined, reorderDrag: undefined, trackResize: undefined, lastTrackTap: null, trackTapTimer: 0, start: 1000, span: 100, liveTrack: false, followLive: false,
+  const ctx = { board, timelineLanes: '.lane,.track-group-bar', tapTime: e => e.timeStamp > 0 ? e.timeStamp : 0, trackClickAction: 'select', drag: undefined, reorderDrag: undefined, trackResize: undefined, lastTrackTap: null, trackTapTimer: 0, start: 1000, span: 100, liveTrack: false, followLive: false,
     getComputedStyle: () => ({ getPropertyValue: () => '0' }), timeline: () => renders.push(ctx.start),
     requestAnimationFrame: fn => { const id = next++; frames.set(id, fn); return id; }, cancelAnimationFrame: id => frames.delete(id),
     performance: { now: () => 0 }, selectTrack: id => selected.push(id), handleTimelineBackgroundClick() {}, setFollow() {}, updateLiveFrame: () => liveUpdates++,
     Math, Number, JSON, setTimeout, clearTimeout };
   vm.createContext(ctx); vm.runInContext(section, ctx);
-  const event = (x, type = 'pointermove') => ({ type, pointerId: 1, button: 0, clientX: x, clientY: 0, target: { closest: selector => selector === '.lane' ? lane : null }, preventDefault() {} });
+  const event = (x, type = 'pointermove') => ({ type, pointerId: 1, button: 0, clientX: x, clientY: 0, target: { closest: selector => selector.split(',').includes('.lane') ? lane : null }, preventDefault() {} });
   return { ctx, handlers, frames, renders, selected, get liveUpdates() { return liveUpdates; }, event, frame() { const work = [...frames.values()]; frames.clear(); work.forEach(fn => fn()); } };
 }
 

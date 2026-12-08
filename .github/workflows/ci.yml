@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Companion service (Rust)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-unknown-unknown
+      - name: Tests
+        run: cargo test --locked
+      - name: Builds for the browser
+        run: cargo build --locked --lib --target wasm32-unknown-unknown
+      - name: Browser crate tests
+        run: cargo test --locked --manifest-path hosted/Cargo.toml
+      - name: Third-party notices are current
+        run: python3 tools/third_party_notices.py --check
+
+  site:
+    name: Site (browser)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build the site
+        run: scripts/build-hosted.sh
+      - name: Install test dependencies and Chromium
+        run: npm ci && npm install --no-save playwright && npx playwright install --with-deps chromium
+      - name: Page tests
+        run: cd web && node --test *.test.js
+      - name: Service in WebAssembly against a simulated radio
+        run: node --test tests/hosted-mode.test.js
+      - name: File server for a reverse proxy
+        run: node --test tests/serve-hosted.test.js
+      - name: The site in Chromium against a simulated radio
+        run: node --test tests/hosted-ui.test.js
+      - name: Scripts parse
+        run: bash -n scripts/build-hosted.sh scripts/install-hosted.sh

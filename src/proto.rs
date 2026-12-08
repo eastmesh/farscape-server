@@ -536,6 +536,44 @@ pub fn with_key(code: u8, pubkey: &[u8; 32]) -> Vec<u8> {
     v.extend_from_slice(pubkey);
     v
 }
+pub const CMD_IMPORT_CONTACT: u8 = 18;
+
+/// What a MeshCore business card says about a contact. A card is `meshcore://` and the hex of the contact's signed
+/// advert packet, as the MeshCore app's Share contact and meshcore-cli's export_contact give.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContactCard { pub pubkey: [u8; 32], pub kind: u8, pub name: String, pub lat: f64, pub lon: f64 }
+
+/// Reads a business card's advert packet: header, transport codes on transport routes, path, then the advert
+/// payload (public key, timestamp, signature, flags, optional location and feature fields, name).
+pub fn parse_contact_card(b: &[u8]) -> Option<ContactCard> {
+    const PAYLOAD_TYPE_ADVERT: u8 = 4;
+    let mut r = Rd::new(b);
+    let header = r.u8()?;
+    if (header >> 2) & 0x0F != PAYLOAD_TYPE_ADVERT { return None; }
+    if matches!(header & 3, 0 | 3) { r.bytes(4)?; }
+    let (hops, size) = path_dims(r.u8()?);
+    r.bytes(hops * size)?;
+    let pubkey: [u8; 32] = r.arr()?;
+    r.u32()?;
+    r.bytes(64)?;
+    let flags = r.u8()?;
+    let (mut lat, mut lon) = (0.0, 0.0);
+    if flags & 0x10 != 0 { lat = r.i32()? as f64 / 1e6; lon = r.i32()? as f64 / 1e6; }
+    if flags & 0x20 != 0 { r.bytes(2)?; }
+    if flags & 0x40 != 0 { r.bytes(2)?; }
+    if flags & 0x80 == 0 { return None; }
+    let rest = r.rest();
+    let name = std::str::from_utf8(rest).ok()?.trim_end_matches('\0').trim().to_owned();
+    if name.is_empty() || name.len() > 31 || name.chars().any(char::is_control) || pubkey == [0; 32] { return None; }
+    Some(ContactCard { pubkey, kind: flags & 0x0F, name, lat, lon })
+}
+/// Hands the radio a card's signed advert, which it checks and keeps as if heard over the air.
+pub fn import_contact(card: &[u8]) -> Vec<u8> { let mut v = vec![CMD_IMPORT_CONTACT]; v.extend_from_slice(card); v }
+
+/// A contact as the radio lists it (the add/update command without its command byte), for the contact cache.
+pub fn contact_record(c: &Contact) -> Vec<u8> { update_contact(c)[1..].to_vec() }
+/// A contact read back from `contact_record`.
+pub fn contact_from_record(b: &[u8]) -> Option<Contact> { parse_contact(&mut Rd::new(b)) }
 /// Add a contact to the radio, or update one it already has.
 pub fn update_contact(c: &Contact) -> Vec<u8> {
     let mut v = with_key(CMD_ADD_UPDATE_CONTACT, &c.pubkey);
@@ -864,6 +902,37 @@ pub mod tests {
         assert_eq!(got, vec![vec![0x0a, 0x0b], vec![0x00]]);
     }
 
+    /// A card as the radio exports one: a flood-routed advert with location and name.
+    pub(crate) fn sample_card(name: &str) -> Vec<u8> {
+        let mut v = vec![(4 << 2) | 1, 0];
+        v.extend_from_slice(&[0xAB; 32]); v.extend_from_slice(&1_700_000_000u32.to_le_bytes()); v.extend_from_slice(&[7; 64]);
+        v.push(0x80 | 0x10 | ADV_CHAT); v.extend_from_slice(&51_500_000i32.to_le_bytes()); v.extend_from_slice(&(-120_000i32).to_le_bytes());
+        v.extend_from_slice(name.as_bytes());
+        v
+    }
+    #[test]
+    fn business_cards_are_read_from_the_advert() {
+        let card = parse_contact_card(&sample_card("Ann 🚲")).unwrap();
+        assert_eq!((card.pubkey, card.kind, card.name.as_str()), ([0xAB; 32], ADV_CHAT, "Ann 🚲"));
+        assert!((card.lat - 51.5).abs() < 1e-6 && (card.lon + 0.12).abs() < 1e-6);
+        // A transport route carries four bytes of codes, and a path its hops, before the payload.
+        let mut routed = sample_card("Ann"); routed[0] = 4 << 2; routed.splice(1..1, [1, 2, 3, 4]); routed[5] = 2; routed.splice(6..6, [9, 9]);
+        assert_eq!(parse_contact_card(&routed).unwrap().name, "Ann");
+        let mut not_advert = sample_card("Ann"); not_advert[0] = (2 << 2) | 1;
+        assert!(parse_contact_card(&not_advert).is_none());
+        let mut nameless = sample_card(""); let flags = 2 + 32 + 4 + 64; nameless[flags] &= !0x80;
+        assert!(parse_contact_card(&nameless).is_none());
+        assert!(parse_contact_card(&sample_card("Ann")[..60]).is_none(), "cut short");
+        assert_eq!(import_contact(&[1, 2])[..], [CMD_IMPORT_CONTACT, 1, 2]);
+    }
+    #[test]
+    fn contact_records_round_trip() {
+        let c = Contact { pubkey: [7; 32], kind: ADV_ROOM, flags: 1, out_path_len: 2, out_path: [3; 64], name: "Hut".into(), last_advert: 99, lat: 51.5, lon: -0.12, lastmod: 0 };
+        let back = contact_from_record(&contact_record(&c)).unwrap();
+        assert_eq!((back.pubkey, back.kind, back.flags, back.out_path_len, back.name.as_str(), back.last_advert), (c.pubkey, c.kind, c.flags, c.out_path_len, "Hut", 99));
+        assert!((back.lat - 51.5).abs() < 1e-6 && (back.lon + 0.12).abs() < 1e-6);
+        assert!(contact_from_record(&[1, 2, 3]).is_none());
+    }
     #[test]
     fn parse_contact_frame() {
         let mut f = vec![RESP_CONTACT];

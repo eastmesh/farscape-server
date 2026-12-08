@@ -44,13 +44,13 @@ test('live grouped representative change updates rendered sender colour',()=>{
 test('DM composer preview uses the outgoing bubble colour',()=>{
  const vals={},sample={style:{setProperty:(k,v)=>vals[k]=v,removeProperty:k=>delete vals[k]},remove(){}},lane={append(){}},row={dataset:{trackKey:'dm:1'},querySelector:()=>lane};
  const ctx={document:{createElement:()=>sample},trackKind:()=> 'dm',trackKey:(k,id)=>`${k}:${id}`,$:()=>({querySelectorAll:()=>[row]}),data:[],live:true,contactPreferenceIds:new Map([[1,'contact']]),getComputedStyle:()=>({getPropertyValue:p=>p})};
- vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('function readableInk('),app.indexOf('function trackKey('))+app.slice(app.indexOf('function styleTimelineComposer('),app.indexOf('function keepTimelineComposerVisible(')),ctx);
+ vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('function readableInk('),app.indexOf('function trackKey('))+app.slice(app.indexOf('function styleTimelineComposer('),app.indexOf('function keepTimelineComposerVisible('))+app.slice(app.indexOf('function messageSampleClip('),app.indexOf('function styleMessageActionsForTrack(')),ctx);
  ctx.styleTimelineComposer(1,{style:{setProperty(){}}});const expected={};ctx.setSenderBubbleColor({setProperty:(k,v)=>expected[k]=v,removeProperty(){}},'dm',[1,0,'You','',0,'',null,true],'contact');assert.equal(vals['--bubble-color'],expected['--bubble-color']);
 });
 
 test('channel composer preview matches serialized outgoing sender, not local node name',()=>{
  const vals={},sample={style:{setProperty:(k,v)=>vals[k]=v,removeProperty:k=>delete vals[k]},remove(){}},lane={append(){}},row={dataset:{trackKey:'channel:1'},querySelector:()=>lane};
  const ctx={document:{createElement:()=>sample},trackKind:()=> 'channel',trackKey:(k,id)=>`${k}:${id}`,$:id=>id==='board'?{querySelectorAll:()=>[row]}:{value:'Alice'},data:[],live:true,contactPreferenceIds:new Map(),getComputedStyle:()=>({getPropertyValue:p=>p})};
- vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('function readableInk('),app.indexOf('function trackKey('))+app.slice(app.indexOf('function styleTimelineComposer('),app.indexOf('function keepTimelineComposerVisible(')),ctx);
+ vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('function readableInk('),app.indexOf('function trackKey('))+app.slice(app.indexOf('function styleTimelineComposer('),app.indexOf('function keepTimelineComposerVisible('))+app.slice(app.indexOf('function messageSampleClip('),app.indexOf('function styleMessageActionsForTrack(')),ctx);
  ctx.styleTimelineComposer(1,{style:{setProperty(){}}});const expected={};ctx.setSenderBubbleColor({setProperty:(k,v)=>expected[k]=v,removeProperty(){}},'channel',[1,0,'You','',0,'',null,true]);assert.equal(vals['--bubble-color'],expected['--bubble-color']);
 });

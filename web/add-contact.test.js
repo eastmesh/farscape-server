@@ -1,8 +1,8 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const source=fs.readFileSync(__dirname+'/app.js','utf8'),html=fs.readFileSync(__dirname+'/index.html','utf8');
 const slice=(from,to)=>source.slice(source.indexOf(from),source.indexOf(to));
-const ctx={URLSearchParams,TextEncoder};vm.createContext(ctx);
-vm.runInContext(slice('function parseMeshcoreInvite(','function renderInviteText('),ctx);
+const ctx={URLSearchParams,TextEncoder,TextDecoder};vm.createContext(ctx);
+vm.runInContext(slice('function parseContactCard(','// Message text with its links made live'),ctx);
 const key='AB'.repeat(32);
 test('public keys are accepted as bare hex, ignoring spacing and case',()=>{
  assert.deepEqual({...ctx.parseContactKeyInput(` ${key} `)},{key:key.toLowerCase()});
@@ -29,5 +29,5 @@ test('the add-contact form lives in the new chat dialog as its own form',()=>{
  const dialog=html.slice(html.indexOf('<dialog id="timelineChatDialog"'),html.indexOf('</dialog>',html.indexOf('<dialog id="timelineChatDialog"')));
  assert.match(dialog,/<\/form><form id="addContactForm"/);
  for(const id of ['addContactKey','addContactName','addContactType','addContactSubmit','addContactStatus'])assert.ok(dialog.includes(`id="${id}"`),id);
- assert.match(source,/action\('add-contact',\{key:parsed\.key,name,type:/);
+ assert.match(source,/action\('add-contact',card\?\{card\}:\{key:parsed\.key,name,type:/);
 });
