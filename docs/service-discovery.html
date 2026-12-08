@@ -281,6 +281,7 @@ footer{margin-top:70px;border-top:1px solid var(--line);padding:26px 0 50px;colo
         <li>Record the real browser and OS support matrix.</li>
       </ul>
       <div class="gate"><b>Go / no-go:</b> contacts load over USB. Bluetooth pairing works on at least Windows or Android.</div>
+      <p class="note"><b>Status (December 2026):</b> the code is built and passes against a simulated radio; it is waiting on real radios. <code>hosted/</code> is a separate crate that compiles the shared <code>src/proto.rs</code> and <code>src/util.rs</code> to WebAssembly, so the installed build needs no feature flag. <code>app.rs</code> waits for Phase 1, which makes it portable. The interface is a plain C ABI wrapped by <code>web/hosted/core.js</code>, so the build needs no tools beyond the wasm32 target. Phase 2 can still switch to wasm-bindgen. The test page is <code>web/hosted/index.html</code>, built with <code>scripts/build-hosted.sh</code>. Each run ends with a report for the support matrix.</p>
     </div></div>
     <div class="phase" style="--c:var(--amber)"><div class="card">
       <div class="meta"><span class="num">PHASE 1</span><span class="len">1–2 weeks</span></div>

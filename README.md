@@ -119,6 +119,21 @@ npm ci && npm test                          # Browser-side tests (Node)
 
 The default listener is all IPv4 interfaces at port 8876. Set `MESHCORE_BIND` or use `--bind IP:PORT` to choose another address. The browser can connect to a companion attached to the host; a browser on a different device does not directly access its local USB or Bluetooth radios.
 
+## Hosted mode (in development)
+
+Hosted mode will let Farscape be served as static files from one public address, with each visitor's own radio connected straight to their browser over USB (Web Serial) or Bluetooth (Web Bluetooth). The plan is in [docs/service-discovery.html](docs/service-discovery.html). It works only in Chromium browsers (Chrome, Edge) and needs HTTPS or localhost; Safari, Firefox and iPhone/iPad users keep using the installed service.
+
+Phase 0 is a test page that loads the radio protocol code (`src/proto.rs`, compiled to WebAssembly from `hosted/`) and reads a radio's details, channels and contacts without changing anything:
+
+```sh
+rustup target add wasm32-unknown-unknown
+scripts/build-hosted.sh                     # Builds dist/hosted
+python3 -m http.server -d dist/hosted 8080  # Then open http://localhost:8080 in Chrome or Edge
+cargo test --manifest-path hosted/Cargo.toml --locked
+```
+
+The page ends with a report (no names, keys or messages) to send back, so the browser and operating system support table in the plan can be filled in from real radios.
+
 ## Security
 
 The LAN client has no login or TLS. Anyone who can reach it may read conversations, operate the companion, transmit, install updates, and access settings. Keep it on trusted networks; do not expose it to the internet.

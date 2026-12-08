@@ -1,0 +1,32 @@
+# Hosted mode (see docs/service-discovery.html): Farscape's radio core compiled to
+# WebAssembly so the page can talk to the visitor's own radio over Web Serial or
+# Web Bluetooth. It shares the protocol code in ../src with the installed server.
+#
+# Build: scripts/build-hosted.sh (needs `rustup target add wasm32-unknown-unknown`)
+[package]
+name = "farscape-hosted"
+version = "0.9.0-beta"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Only for native test builds on Windows: ../src/util.rs reads the local time zone from Win32.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

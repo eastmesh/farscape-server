@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Farscape · hosted mode test</title>
+<style>
+:root{color-scheme:dark;--bg:#121816;--panel:#1d2622;--line:#33413a;--ink:#e7eee9;--muted:#9fb0a6;--coral:#f07563;--mint:#7cdbc2;--amber:#f4cc6b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:28px;margin:0 0 4px}
+h2{font-size:18px;margin:28px 0 8px}
+p{color:var(--muted);margin:.4em 0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-top:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button{font:inherit;font-weight:600;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:#26332d;color:var(--ink);cursor:pointer}
+button.primary{background:var(--mint);color:#0f1a16;border-color:var(--mint)}
+button:disabled{opacity:.45;cursor:default}
+.warn{border-color:#f0756388;background:#2a1f1d}
+.warn b{color:var(--coral)}
+ul.support{list-style:none;padding:0;margin:8px 0 0}
+ul.support li::before{content:attr(data-mark);display:inline-block;width:1.6em;font-weight:700}
+ul.support li[data-ok="1"]::before{color:var(--mint)}
+ul.support li[data-ok="0"]::before{color:var(--coral)}
+#log{font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;max-height:260px;overflow:auto;margin:0;color:#cfe0d6}
+table{width:100%;border-collapse:collapse;font-size:14.5px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600}
+textarea,input{width:100%;font:13px ui-monospace,Menlo,Consolas,monospace;background:#0d1311;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <h1>Farscape hosted mode: radio test</h1>
+  <p>This page checks whether your browser can talk to your own MeshCore radio directly, without the Farscape server. It only reads from the radio: it sends no messages and changes no settings. Nothing you see here leaves your computer.</p>
+
+  <div class="panel" id="support-panel">
+    <b>This browser</b>
+    <ul class="support" id="support"></ul>
+    <p id="unsupported" hidden>This browser can't connect to a radio from a web page. That needs Chrome or Edge on a computer, or Chrome on Android for Bluetooth. Safari, Firefox and every browser on iPhone and iPad can't. Use the installed Farscape instead (see INSTALL.md).</p>
+  </div>
+
+  <div class="panel">
+    <div class="row">
+      <button class="primary" id="usb" disabled>Connect by USB</button>
+      <button class="primary" id="ble" disabled>Connect by Bluetooth</button>
+      <button id="disconnect" disabled>Disconnect</button>
+    </div>
+    <p>Close Farscape or any other app using the radio first: a USB port can only be open in one place.</p>
+  </div>
+
+  <h2>Progress</h2>
+  <div class="panel"><pre id="log"></pre></div>
+
+  <section id="results" hidden>
+    <h2>Radio</h2>
+    <div class="panel"><table><tbody id="device"></tbody></table></div>
+    <h2>Channels</h2>
+    <div class="panel"><table><thead><tr><th>Slot</th><th>Name</th></tr></thead><tbody id="channels"></tbody></table></div>
+    <h2>Contacts</h2>
+    <div class="panel"><table><thead><tr><th>Name</th><th>Type</th><th>Route</th></tr></thead><tbody id="contacts"></tbody></table></div>
+  </section>
+
+  <section id="report-box" hidden>
+    <h2>Report</h2>
+    <div class="panel">
+      <p>Add what happened (for example your operating system, and whether it asked for the radio's PIN), then copy the report and send it to the developers. It holds no names, keys or messages.</p>
+      <input id="note" placeholder="Notes: e.g. Windows 11, asked for PIN once">
+      <textarea id="report" rows="9" readonly style="margin-top:8px"></textarea>
+      <div class="row" style="margin-top:8px"><button id="copy">Copy report</button></div>
+    </div>
+  </section>
+</main>
+<script src="core.js"></script>
+<script src="transports.js"></script>
+<script src="probe.js"></script>
+<script src="spike.js"></script>
+</body>
+</html>

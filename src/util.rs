@@ -1,5 +1,6 @@
 //! Small self-contained helpers: hex, base64, SHA-256, time formatting, paths.
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn hex(b: &[u8]) -> String {
@@ -228,8 +229,32 @@ pub fn hashtag_secret(name: &str) -> [u8; 16] {
     sha256(name.as_bytes())[..16].try_into().unwrap()
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// In the browser build (hosted mode) the page supplies the clock and time zone:
+/// `SystemTime::now()` panics on wasm32-unknown-unknown.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod js {
+    #[link(wasm_import_module = "farscape")]
+    extern "C" {
+        /// `Date.now()`.
+        pub fn now_ms() -> f64;
+        /// Local offset from UTC in seconds at the given UTC time, in seconds.
+        pub fn utc_offset(t: f64) -> f64;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn now() -> u64 {
+    (unsafe { js::now_ms() } / 1000.0).max(0.0) as u64
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn utc_offset(t: u64) -> i64 {
+    unsafe { js::utc_offset(t as f64) as i64 }
 }
 
 // ---------------------------------------------------------------- time formatting
