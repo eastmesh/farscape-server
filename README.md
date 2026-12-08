@@ -124,7 +124,7 @@ Hosted mode serves Farscape as static files from one public address, with each v
 - **Data:** kept in the browser's IndexedDB. Settings → Connection → *Data in this browser* downloads and restores a backup. Only one tab at a time runs Farscape.
 - **Not in the browser version:** TCP radios, scanning, the PIN box (the operating system asks), updates (the site updates itself), profiles kept on a server, and the e-reader page.
 
-To put it on a Debian or Ubuntu server with HTTPS, run `scripts/install-hosted.sh` (see [INSTALL.md](INSTALL.md#hosted-mode-browser-version-on-debian--ubuntu)). For development:
+To put it on a Debian or Ubuntu server behind your reverse proxy, run `scripts/install-hosted.sh` (see [INSTALL.md](INSTALL.md#hosted-mode-browser-version-on-debian--ubuntu)). For development:
 
 ```sh
 scripts/build-hosted.sh                     # Builds the site into dist/hosted; serve that folder from any HTTPS host

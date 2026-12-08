@@ -1,43 +1,43 @@
 #!/usr/bin/env bash
-# Host Farscape's browser version (hosted mode) on a Debian or Ubuntu server with Caddy.
-# Visitors connect their own radio to their own browser by USB or Bluetooth; this server only
-# serves files. Browsers allow USB and Bluetooth only on HTTPS pages, so choose one of:
+# Host Farscape's browser version (hosted mode) on a Debian or Ubuntu server, behind your own
+# reverse proxy. Visitors connect their own radio to their own browser by USB or Bluetooth; this
+# server only serves files. Browsers allow USB and Bluetooth only on HTTPS pages, so the proxy
+# must serve the site over HTTPS.
 #
-#   scripts/install-hosted.sh --domain farscape.example.org
-#       A public name pointing at this server, with ports 80 and 443 open: Caddy gets a
-#       certificate from Let's Encrypt and renews it.
-#   scripts/install-hosted.sh --lan farscape.lan      (or this server's LAN IP address)
-#       Your own network only: Caddy makes its own certificate authority. Install its root
-#       certificate (printed at the end) on each device that opens the page.
+#   scripts/install-hosted.sh
+#       Builds the site into /var/www/farscape and runs a small file server for it as the
+#       systemd service farscape-hosted, on 127.0.0.1:8877. Point the proxy at that.
+#   scripts/install-hosted.sh --no-service
+#       Only builds and copies the files, for a proxy that serves a folder itself.
 #
 # Run as a normal user with sudo; run it again after `git pull` to update the site.
-# Options: --dir DIR (default /var/www/farscape), --skip-deps.
+# Options: --bind IP:PORT (default 127.0.0.1:8877), --dir DIR (default /var/www/farscape),
+#          --no-service, --skip-deps.
 set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 die() { echo "install-hosted: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 
-site= mode= dir=/var/www/farscape deps=1
+bind=127.0.0.1:8877 dir=/var/www/farscape service=1 deps=1
 while (($#)); do
   case $1 in
-    --domain) mode=domain site=${2:?--domain needs a name}; shift 2;;
-    --lan) mode=lan site=${2:?--lan needs a host name or IP address}; shift 2;;
+    --bind) bind=${2:?--bind needs IP:PORT}; shift 2;;
     --dir) dir=${2:?--dir needs a folder}; shift 2;;
+    --no-service) service=0; shift;;
     --skip-deps) deps=0; shift;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit;;
+    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit;;
     *) die "unknown option $1; see --help";;
   esac
 done
-[[ -n $mode ]] || die 'choose --domain NAME or --lan NAME_OR_IP; see --help'
-[[ $site =~ ^[A-Za-z0-9.:-]+$ ]] || die "not a host name or IP address: $site"
-[[ $dir == /* && $dir != / ]] || die '--dir must be an absolute folder'
+[[ $bind =~ ^(\[[0-9A-Fa-f:]+\]|[0-9.]+):[0-9]{1,5}$ ]] || die "--bind must be IP:PORT, such as 127.0.0.1:8877"
+[[ $dir =~ ^/[A-Za-z0-9._/-]+$ && $dir != / ]] || die '--dir must be an absolute folder'
 ((EUID != 0)) || die 'run as a normal user (it uses sudo where needed), so Rust is installed for that user'
 
 if ((deps)); then
-  step 'Installing packages (Caddy, build tools)'
+  step 'Installing build tools'
   sudo apt-get update
-  sudo apt-get install -y --no-install-recommends caddy build-essential ca-certificates curl git python3 rsync
+  sudo apt-get install -y --no-install-recommends build-essential ca-certificates curl git python3 rsync
   if ! command -v rustup >/dev/null; then
     step 'Installing Rust (rustup, for this user)'
     tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT
@@ -54,49 +54,41 @@ step "Copying it to $dir"
 sudo mkdir -p "$dir"
 sudo rsync -a --delete --chmod=D755,F644 dist/hosted/ "$dir/"
 
-step 'Configuring Caddy'
-conf=/etc/caddy/farscape.caddy
-{
-  if [[ $mode == lan ]]; then echo "https://$site {"; echo '	tls internal'; else echo "$site {"; fi
-  cat <<EOF
-	root * $dir
-	encode zstd gzip
-	file_server
-	# The page and the service worker are checked on every visit; everything else has a
-	# hashed ?v= name or rarely changes.
-	@fresh path / /index.html /sw.js /radio-test.html /manifest.webmanifest
-	header @fresh Cache-Control "no-cache"
-	header {
-		X-Content-Type-Options nosniff
-		Referrer-Policy no-referrer
-		X-Frame-Options DENY
-	}
-}
+if ((service)); then
+  step "Running the file server on $bind (farscape-hosted.service)"
+  sudo install -D -m755 scripts/serve-hosted.py /usr/local/lib/farscape/serve-hosted.py
+  sudo tee /etc/systemd/system/farscape-hosted.service >/dev/null <<EOF
+[Unit]
+Description=Farscape browser version (static files for a reverse proxy)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/farscape/serve-hosted.py --dir $dir --bind $bind
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ReadOnlyPaths=$dir
+RestrictAddressFamilies=AF_INET AF_INET6
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
 EOF
-} | sudo tee "$conf.new" >/dev/null
-sudo mv "$conf.new" "$conf"
-main=/etc/caddy/Caddyfile
-if ! sudo grep -qxF "import $conf" "$main" 2>/dev/null; then
-  if sudo test -f "$main"; then sudo cp -p "$main" "$main.before-farscape"; fi
-  # The packaged Caddyfile only serves Caddy's welcome page on port 80: replace it.
-  if ! sudo test -f "$main" || sudo grep -q '^[[:space:]]*root \* /usr/share/caddy' "$main"; then
-    echo "import $conf" | sudo tee "$main" >/dev/null
-  else
-    printf '\nimport %s\n' "$conf" | sudo tee -a "$main" >/dev/null
-  fi
-  echo "Added 'import $conf' to $main (the old file is $main.before-farscape)."
+  sudo systemctl daemon-reload
+  sudo systemctl enable farscape-hosted >/dev/null
+  sudo systemctl restart farscape-hosted
+  sleep 1
+  curl -fsS -o /dev/null "http://$bind/" || die "the file server is not answering on $bind; see: journalctl -u farscape-hosted"
 fi
-sudo caddy validate --config "$main" --adapter caddyfile >/dev/null
-sudo systemctl enable --now caddy >/dev/null
-sudo systemctl reload caddy
 
 step 'Done'
-echo "Open https://$site/ in Chrome or Edge (Chrome on Android for Bluetooth)."
-if [[ $mode == lan ]]; then
-  ca=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
-  for _ in 1 2 3 4 5 6 7 8 9 10; do sudo test -f "$ca" && break; sleep 1; done
-  echo "Each device that opens it must trust Caddy's certificate authority: copy $ca"
-  echo "to the device and install it as a trusted root (INSTALL.md, Hosted mode, explains how)."
-  echo "Devices must also find '$site': use the IP address, or add the name to your router's DNS."
+if ((service)); then
+  echo "Point your reverse proxy at http://$bind/ and serve it over HTTPS."
+else
+  echo "Serve $dir over HTTPS from your proxy (index.html and sw.js with Cache-Control: no-cache)."
 fi
-echo "To update later: git pull && scripts/install-hosted.sh $([[ $mode == lan ]] && echo --lan || echo --domain) $site --skip-deps"
+echo "Then open https://YOUR-NAME/ in Chrome or Edge. See INSTALL.md (Hosted mode) for proxy examples."
+echo "To update later: git pull && scripts/install-hosted.sh --skip-deps$( ((service)) || echo ' --no-service')$([[ $bind != 127.0.0.1:8877 ]] && echo " --bind $bind")$([[ $dir != /var/www/farscape ]] && echo " --dir $dir")"

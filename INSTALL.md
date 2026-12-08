@@ -65,39 +65,59 @@ The browser UI has **no login or TLS**. Any device that can reach the service ca
 
 ## Hosted mode (browser version) on Debian / Ubuntu
 
-The server needs no radio, no Bluetooth and no special hardware: it serves static files with [Caddy](https://caddyserver.com/), which also handles HTTPS. Browsers only allow USB and Bluetooth on HTTPS pages (or `localhost`), so a plain `http://` address will not work. Tested with Debian 12's Caddy 2.6.2.
+The server needs no radio, Bluetooth or other hardware: it only serves the page's files, behind your own reverse proxy. Browsers only allow USB and Bluetooth on HTTPS pages (or `localhost`), so the proxy **must** serve the site over HTTPS with a certificate the visitors' browsers trust. A plain `http://` address, or clicking through a certificate warning, will not work.
 
 Run as a normal user with `sudo` rights:
 
 ```sh
 git clone https://github.com/eastmesh/farscape-server.git farscape
 cd farscape
-scripts/install-hosted.sh --domain farscape.example.org   # a public name, or:
-scripts/install-hosted.sh --lan 192.168.1.20               # your own network only
+scripts/install-hosted.sh
 ```
 
-The script installs Caddy, build tools and Rust (with rustup, for your user), builds the site, copies it to `/var/www/farscape` and sets up Caddy. It writes the site's settings to `/etc/caddy/farscape.caddy` and adds an `import` line for that file to `/etc/caddy/Caddyfile`. Debian's stock Caddyfile, which only shows Caddy's welcome page, is replaced. Any other Caddyfile is kept, and a copy is saved as `Caddyfile.before-farscape`. Options: `--dir DIR` for another folder, `--skip-deps` when everything is installed.
+The script:
 
-- **`--domain NAME`:** the name must point at this server, and ports 80 and 443 must be open to the internet (`sudo ufw allow 80,443/tcp` if you use ufw). Caddy gets a Let's Encrypt certificate and renews it.
-- **`--lan NAME_OR_IP`:** Caddy makes its own certificate authority, and each device that opens the page must trust it once. The script prints where the root certificate is (`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`). Copy it to each device:
-  - **Windows:** double-click it, choose *Install Certificate* → *Local Machine* → *Trusted Root Certification Authorities*.
-  - **macOS:** open it in Keychain Access, add it to *System*, then set *When using this certificate* to *Always Trust*.
-  - **Linux Chrome:** Settings → Privacy and security → Security → Manage certificates → Authorities → Import.
-  - **Android:** Settings → Security → Encryption & credentials → Install a certificate → CA certificate.
+- installs build tools, plus Rust with rustup for your user;
+- builds the site and copies it to `/var/www/farscape`;
+- runs a small file server for it, `farscape-hosted.service` (`scripts/serve-hosted.py`, Python's standard library only), on `127.0.0.1:8877`.
 
-  Clicking through the browser's certificate warning instead is not enough: Chrome then blocks the offline service worker, and may block USB and Bluetooth.
+The service runs as a throwaway system user, with read-only access to the site folder and nothing else. It stores and logs nothing about visitors.
 
-Then open `https://NAME/` in Chrome or Edge, go to **Settings → Connection**, choose USB or Bluetooth and press **Connect**. On Linux visitors' computers, USB needs permission to open the radio's serial port: add the user to the `dialout` group and log in again.
+Options:
+
+| Option | What it does |
+| --- | --- |
+| `--bind IP:PORT` | Listen somewhere else, such as the server's LAN address when the proxy runs on another machine. |
+| `--dir DIR` | Put the site in another folder. |
+| `--no-service` | Only build and copy the files, for a proxy that serves a folder itself. |
+| `--skip-deps` | Skip installing packages, when everything is already installed. |
+
+**Your proxy:** forward the site's HTTPS address to `http://127.0.0.1:8877/`. No WebSockets or special headers are needed. For example, with nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name farscape.example.org;
+    # ssl_certificate ... as for your other sites
+    location / { proxy_pass http://127.0.0.1:8877; }
+}
+```
+
+The site uses relative paths, so it can also live under a path such as `https://example.org/farscape/`, as long as the proxy strips that prefix before forwarding: `location /farscape/ { proxy_pass http://127.0.0.1:8877/; }` in nginx. If your proxy serves files itself (`--no-service`), point it at `/var/www/farscape`. Send `index.html` and `sw.js` with `Cache-Control: no-cache`, so visitors get updates. The file server does this for you.
+
+Check the service with `systemctl status farscape-hosted` and `journalctl -u farscape-hosted`.
+
+Then open `https://YOUR-NAME/` in Chrome or Edge, go to **Settings → Connection**, choose USB or Bluetooth and press **Connect**. On Linux visitors' computers, USB needs permission to open the radio's serial port: add the user to the `dialout` group and log in again.
 
 Update the site with:
 
 ```sh
-git pull && scripts/install-hosted.sh --domain farscape.example.org --skip-deps
+git pull && scripts/install-hosted.sh --skip-deps
 ```
 
-To build without installing (for another web server, or to look first), run `scripts/build-hosted.sh` and serve `dist/hosted/` over HTTPS. Any static web server works. Serve `index.html` and `sw.js` with `Cache-Control: no-cache`. To try it on one machine without HTTPS, run `python3 -m http.server -d dist/hosted 8080` and open `http://localhost:8080` in Chrome on that machine.
+To try it on one machine without a proxy, run `scripts/build-hosted.sh`, then `scripts/serve-hosted.py --dir dist/hosted`, and open `http://localhost:8877` in Chrome on that machine. `localhost` counts as a secure page.
 
-Visitors' data (history, contacts, channels, room logins) lives in their browser. They can back it up from **Settings → Connection → Data in this browser**. The page asks the browser to keep its storage, but clearing site data removes it.
+Visitors' data (history, contacts, channels, room logins) lives in their own browser. They can back it up from **Settings → Connection → Data in this browser**. The page asks the browser to keep its storage, but clearing site data removes it.
 
 ## Prebuilt downloads
 

@@ -33,7 +33,8 @@ docs/service-discovery.html). `app.rs`, `service.rs`, `store.rs`, `proto.rs`, `u
 
 - Web: `cd web && node --test *.test.js`
 - Rust: `cargo test`
-- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js` and
+- Hosted mode: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js`,
+  `node --test tests/serve-hosted.test.js` and
   `node --test tests/hosted-ui.test.js` (the built site in Chromium; `web/hosted/hosted.js` adapts the page, so
   check it there when changing Settings → Connection or the `/api/` calls in `app.js`)
 

@@ -38,6 +38,10 @@ jobs:
         with: { node-version: 22 }
       - name: Hosted-mode tests against a simulated radio
         run: node --test tests/hosted-mode.test.js
+      - name: File server for a reverse proxy
+        run: node --test tests/serve-hosted.test.js
+      - name: Install scripts parse
+        run: bash -n scripts/build-hosted.sh scripts/install-hosted.sh
       - name: Install Chromium for the browser tests
         run: npm install --no-save playwright && npx playwright install --with-deps chromium
       - name: Hosted site in a browser, against a simulated radio
