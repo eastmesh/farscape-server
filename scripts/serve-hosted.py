@@ -17,9 +17,10 @@ FRESH = {'/', '/index.html', '/sw.js', '/radio-test.html', '/manifest.webmanifes
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
-    server_version = 'farscape-hosted'
     protocol_version = 'HTTP/1.1'
-    sys_version = ''
+
+    def version_string(self):
+        return 'farscape'
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
         '.wasm': 'application/wasm',

@@ -35,6 +35,7 @@ When adding or changing code in `web/`:
 - Browser build: `cargo test --manifest-path hosted/Cargo.toml`, `node --test tests/hosted-mode.test.js`,
   `node --test tests/serve-hosted.test.js` and `node --test tests/hosted-ui.test.js` (the built site in
   Chromium against a simulated radio; run it when changing Settings → Connection or the `/api/` calls)
+- Container: `docker compose up -d --build --wait` (`Dockerfile`, `compose.yaml`; CI builds and runs it)
 
 Many web tests run a slice of `web/app.js` in a `vm` sandbox; a new global the slice reads must be
 added to that test's context.

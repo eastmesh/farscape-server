@@ -89,13 +89,15 @@ The standalone [**Farscape Theme Tool**](https://github.com/eastmesh/farscape-th
 
 ## Hosting it
 
-Build the site and serve it over HTTPS. On a Debian or Ubuntu server behind your own reverse proxy:
+Build the site and serve it over HTTPS, behind your own reverse proxy. With Docker Compose:
 
 ```sh
 git clone https://github.com/eastmesh/farscape-server.git farscape
 cd farscape
-scripts/install-hosted.sh        # builds the site and serves it on 127.0.0.1:8877 for your proxy
+docker compose up -d --build     # serves the site on 127.0.0.1:8877 for your proxy
 ```
+
+Or, on a Debian or Ubuntu server without Docker, `scripts/install-hosted.sh` does the same with a systemd service.
 
 [INSTALL.md](INSTALL.md) has the details: the proxy, updating, and serving the files some other way.
 

@@ -1,0 +1,17 @@
+# Farscape behind your own reverse proxy. Build and start:
+#   docker compose up -d --build
+# The site is then at http://127.0.0.1:8877/ on this machine; point your proxy at it and give it
+# HTTPS (browsers only allow USB and Bluetooth on HTTPS pages). Update with:
+#   git pull && docker compose up -d --build
+# Set FARSCAPE_PORT (for example in a .env file next to this one) to use another port.
+services:
+  farscape:
+    build: .
+    image: farscape:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FARSCAPE_PORT:-8877}:8877"
+    # The container only reads its files: nothing is stored, and it needs no privileges.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

@@ -1,6 +1,33 @@
 # Host Farscape
 
-Farscape is a website: you serve its files, and each visitor connects their own radio to their own browser by USB or Bluetooth. This page covers putting it on a Debian or Ubuntu server. Any other HTTPS web server works too (see the end).
+Farscape is a website: you serve its files, and each visitor connects their own radio to their own browser by USB or Bluetooth. This page covers three ways to serve it: [Docker Compose](#docker-compose), [a Debian or Ubuntu server](#debian--ubuntu-behind-your-reverse-proxy) with a small systemd service, or [any other web server](#other-web-servers). Whichever you choose, put it behind a reverse proxy that gives visitors HTTPS: browsers only allow USB and Bluetooth on HTTPS pages (or `localhost`).
+
+## Docker Compose
+
+Needs Docker with the Compose plugin; nothing else is installed on the host.
+
+```sh
+git clone https://github.com/eastmesh/farscape-server.git farscape
+cd farscape
+docker compose up -d --build
+```
+
+This builds the site in a Rust container, then runs it in a small Python image (about 75 MB) as an unprivileged user, with a read-only filesystem and no capabilities. Nothing is stored in the container: visitors' data stays in their browsers. It listens on `127.0.0.1:8877`; point your reverse proxy at `http://127.0.0.1:8877/`, as in the nginx example below. `docker compose ps` shows its health.
+
+- **Another port:** put `FARSCAPE_PORT=9000` in a `.env` file next to `compose.yaml`.
+- **A proxy in another container:** if your proxy runs in Docker, join Farscape to the proxy's network instead of publishing a port. Put this in `compose.override.yaml`, using your proxy network's name, and have the proxy forward to `http://farscape:8877/`:
+
+  ```yaml
+  services:
+    farscape:
+      ports: !reset []
+      networks: [proxy]
+  networks:
+    proxy:
+      external: true
+  ```
+- **Update:** `git pull && docker compose up -d --build`.
+- **Your own themes:** put the theme tool's `custom-themes.json` and `custom-themes.css` in `web/` before building.
 
 ## Debian / Ubuntu behind your reverse proxy
 
