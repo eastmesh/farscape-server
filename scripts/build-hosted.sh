@@ -2,11 +2,19 @@
 # Build hosted mode (docs/service-discovery.html) into dist/hosted: static files only, which any
 # web host can serve (it must use HTTPS: browsers only allow USB and Bluetooth on secure pages).
 # The site works from any folder of the host, not only its root.
-# Needs: rustup target add wasm32-unknown-unknown
+# Needs Rust (from rustup, which adds the wasm32 target here), a C linker and python3.
 # Try it: python3 -m http.server -d dist/hosted 8080, then open http://localhost:8080 in
 # Chrome or Edge (localhost counts as a secure page, so USB and Bluetooth are allowed).
 set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export PATH="$HOME/.cargo/bin:$PATH"
+die() { echo "build-hosted: $*" >&2; exit 1; }
+command -v cargo >/dev/null || die 'Rust is not installed; see INSTALL.md (Hosted mode) or run scripts/install-hosted.sh'
+command -v python3 >/dev/null || die 'python3 is needed (sudo apt-get install python3)'
+command -v cc >/dev/null || die 'a C linker is needed (sudo apt-get install build-essential)'
+if command -v rustup >/dev/null; then
+  rustup target list --installed | grep -qx wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+fi
 cargo build --manifest-path hosted/Cargo.toml --release --locked --target wasm32-unknown-unknown
 out=dist/hosted
 rm -rf "$out"

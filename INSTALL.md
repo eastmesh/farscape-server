@@ -2,6 +2,11 @@
 
 This is a **web-only** application. The companion service runs on the host connected to the radio; use a browser to access Chat, Timeline, and settings. There is no native desktop message window.
 
+There are two ways to run it:
+
+- **Installed service** (the sections below): the radio is plugged into, or paired with, the machine running Farscape, and browsers on your network open its page. Works in every current browser, including Safari on iPhone and iPad.
+- **Hosted mode** ([below](#hosted-mode-browser-version-on-debian--ubuntu)): a server only serves the page, and each visitor connects their own radio to their own browser by USB or Bluetooth. Needs Chrome or Edge (Chrome on Android for Bluetooth) and HTTPS. Messages stay in the visitor's browser; nothing passes through the server.
+
 ## Debian / Ubuntu / Linux Mint
 
 Run as the user who should own the service (do not run the installer with `sudo`):
@@ -57,6 +62,42 @@ Room passwords are saved only after room login succeeds and are stored in the se
 ## Security warning
 
 The browser UI has **no login or TLS**. Any device that can reach the service can read conversations, send through the companion, alter radio configuration, and access sensitive identity operations. Bind only to a trusted network; do not port-forward or expose it to the public internet.
+
+## Hosted mode (browser version) on Debian / Ubuntu
+
+The server needs no radio, no Bluetooth and no special hardware: it serves static files with [Caddy](https://caddyserver.com/), which also handles HTTPS. Browsers only allow USB and Bluetooth on HTTPS pages (or `localhost`), so a plain `http://` address will not work. Tested with Debian 12's Caddy 2.6.2.
+
+Run as a normal user with `sudo` rights:
+
+```sh
+git clone https://github.com/eastmesh/farscape-server.git farscape
+cd farscape
+scripts/install-hosted.sh --domain farscape.example.org   # a public name, or:
+scripts/install-hosted.sh --lan 192.168.1.20               # your own network only
+```
+
+The script installs Caddy, build tools and Rust (with rustup, for your user), builds the site, copies it to `/var/www/farscape` and sets up Caddy. It writes the site's settings to `/etc/caddy/farscape.caddy` and adds an `import` line for that file to `/etc/caddy/Caddyfile`. Debian's stock Caddyfile, which only shows Caddy's welcome page, is replaced. Any other Caddyfile is kept, and a copy is saved as `Caddyfile.before-farscape`. Options: `--dir DIR` for another folder, `--skip-deps` when everything is installed.
+
+- **`--domain NAME`:** the name must point at this server, and ports 80 and 443 must be open to the internet (`sudo ufw allow 80,443/tcp` if you use ufw). Caddy gets a Let's Encrypt certificate and renews it.
+- **`--lan NAME_OR_IP`:** Caddy makes its own certificate authority, and each device that opens the page must trust it once. The script prints where the root certificate is (`/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt`). Copy it to each device:
+  - **Windows:** double-click it, choose *Install Certificate* → *Local Machine* → *Trusted Root Certification Authorities*.
+  - **macOS:** open it in Keychain Access, add it to *System*, then set *When using this certificate* to *Always Trust*.
+  - **Linux Chrome:** Settings → Privacy and security → Security → Manage certificates → Authorities → Import.
+  - **Android:** Settings → Security → Encryption & credentials → Install a certificate → CA certificate.
+
+  Clicking through the browser's certificate warning instead is not enough: Chrome then blocks the offline service worker, and may block USB and Bluetooth.
+
+Then open `https://NAME/` in Chrome or Edge, go to **Settings → Connection**, choose USB or Bluetooth and press **Connect**. On Linux visitors' computers, USB needs permission to open the radio's serial port: add the user to the `dialout` group and log in again.
+
+Update the site with:
+
+```sh
+git pull && scripts/install-hosted.sh --domain farscape.example.org --skip-deps
+```
+
+To build without installing (for another web server, or to look first), run `scripts/build-hosted.sh` and serve `dist/hosted/` over HTTPS. Any static web server works. Serve `index.html` and `sw.js` with `Cache-Control: no-cache`. To try it on one machine without HTTPS, run `python3 -m http.server -d dist/hosted 8080` and open `http://localhost:8080` in Chrome on that machine.
+
+Visitors' data (history, contacts, channels, room logins) lives in their browser. They can back it up from **Settings → Connection → Data in this browser**. The page asks the browser to keep its storage, but clearing site data removes it.
 
 ## Prebuilt downloads
 
