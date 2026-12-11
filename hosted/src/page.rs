@@ -2,8 +2,9 @@
 //! own API requests: `state`, `settings` and `contacts` answer the GETs and `action` the POST.
 //! The page owns the radio connection and moves bytes in (`link_data`) and out (`link_take`).
 
-use meshcore_web::link::Target;
-use meshcore_web::proto::{self, SerialDeframer};
+use meshcore_web::clock::Instant;
+use meshcore_web::radio::transport::stream::{wrap, Unwrapper};
+use meshcore_web::radio::transport::Target;
 use meshcore_web::service::{Outcome, Service, MAX_ACTION_BYTES};
 use serde_json::{json, Value};
 
@@ -11,7 +12,8 @@ pub struct Hosted {
     svc: Service,
     /// "serial" or "ble" while the page has a radio open.
     transport: Option<String>,
-    deframer: SerialDeframer,
+    /// Finds the frames in the bytes a USB radio sends.
+    unwrapper: Unwrapper,
 }
 
 impl Default for Hosted {
@@ -23,10 +25,14 @@ impl Default for Hosted {
 impl Hosted {
     /// Start the service. Load saved files first (`files::load`), as it reads them here.
     pub fn new() -> Hosted {
-        Hosted { svc: Service::new(), transport: None, deframer: SerialDeframer::default() }
+        Hosted { svc: Service::new(), transport: None, unwrapper: Unwrapper::default() }
     }
 
     pub fn tick(&mut self) {
+        // A USB radio's line going quiet settles a frame held back in case it was a stray marker.
+        if self.transport.as_deref() == Some("serial") {
+            self.serial_frames(&[]);
+        }
         self.svc.tick();
     }
 
@@ -43,6 +49,25 @@ impl Hosted {
     /// `/api/contacts`.
     pub fn contacts(&mut self) -> String {
         self.svc.contacts().to_string()
+    }
+
+    /// `/api/repeater?key=`: `{"status", "body"}`, as for actions.
+    pub fn repeater(&self, key: &str) -> String {
+        match self.svc.repeater(key) {
+            Ok(body) => json!({"status": 200, "body": body}),
+            Err(e) => json!({"status": 400, "body": {"error": e}}),
+        }
+        .to_string()
+    }
+
+    /// `/api/log`.
+    pub fn log(&self) -> String {
+        self.svc.log().to_string()
+    }
+
+    /// `/api/changes?ids=`.
+    pub fn changes(&self, ids: &str) -> String {
+        self.svc.changes(ids).to_string()
     }
 
     /// `/api/action`: `{"status": <HTTP status>, "body": <JSON>}`, as the installed service answers.
@@ -84,7 +109,7 @@ impl Hosted {
         }
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
         self.transport = Some(transport.to_owned());
-        self.deframer = SerialDeframer::default();
+        self.unwrapper = Unwrapper::default();
         self.svc.connect(Target::new(transport, &name));
         Ok(())
     }
@@ -92,15 +117,18 @@ impl Hosted {
     /// Data read from the radio.
     pub fn link_data(&mut self, data: &[u8]) {
         match self.transport.as_deref() {
-            Some("serial") => {
-                let mut frames = Vec::new();
-                self.deframer.push(data, |f| frames.push(f));
-                for f in frames {
-                    self.svc.app.page_frame(f);
-                }
-            }
+            Some("serial") => self.serial_frames(data),
             Some(_) => self.svc.app.page_frame(data.to_vec()),
             None => {}
+        }
+    }
+
+    /// Bytes from a USB radio (none when only time has passed): each whole frame found goes to the service.
+    fn serial_frames(&mut self, data: &[u8]) {
+        let mut frames = Vec::new();
+        self.unwrapper.feed(data, Instant::now(), |f| frames.push(f));
+        for f in frames {
+            self.svc.app.page_frame(f);
         }
     }
 
@@ -114,13 +142,14 @@ impl Hosted {
     /// Over USB the bytes go out as they are; over Bluetooth the page sends each frame without
     /// its three-byte header, one per write.
     pub fn link_take(&mut self) -> Vec<u8> {
-        self.svc.app.take_outgoing().iter().flat_map(|f| proto::serial_wrap(f)).collect()
+        self.svc.app.take_outgoing().iter().flat_map(|f| wrap(f)).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use meshcore_web::radio::Request;
 
     #[test]
     fn the_page_drives_a_radio_through_the_same_api_as_the_installed_service() {
@@ -137,9 +166,9 @@ mod tests {
 
         h.link_open("serial", "T-Echo").unwrap();
         h.tick();
-        assert_eq!(h.link_take(), proto::serial_wrap(&proto::device_query()));
+        assert_eq!(h.link_take(), wrap(&Request::DeviceQuery.encode()));
         // A reply split across reads, after boot text.
-        let mut info = vec![proto::RESP_DEVICE_INFO, 9, 175, 8, 0, 0, 0, 0];
+        let mut info = vec![13, 9, 175, 8, 0, 0, 0, 0];
         info.extend_from_slice(b"1 Nov 2026\0\0");
         info.extend_from_slice(&{ let mut m = b"Simulated T-Echo".to_vec(); m.resize(40, 0); m });
         info.extend_from_slice(&{ let mut m = b"v1.18.0".to_vec(); m.resize(20, 0); m });
@@ -153,7 +182,7 @@ mod tests {
         let state: Value = serde_json::from_str(&h.state()).unwrap();
         assert_eq!(state["connection"], "Connected");
         assert_eq!(state["link"]["device"]["model"], "Simulated T-Echo");
-        assert_eq!(h.link_take(), proto::serial_wrap(&proto::app_start()));
+        assert_eq!(h.link_take(), wrap(&Request::AppStart.encode()));
 
         let done: Value = serde_json::from_str(&h.action(br#"{"op":"disconnect"}"#)).unwrap();
         assert_eq!(done, json!({"status":202,"body":{"accepted":true}}));

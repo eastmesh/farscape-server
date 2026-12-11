@@ -192,7 +192,7 @@
     }
   }
 
-  async function api(path,method,body){
+  async function api(path,method,body,query){
     await ready;
     if(blocked) throw new TypeError(blocked);
     if(method==='GET'){
@@ -201,6 +201,9 @@
         case '/api/contacts': return json(200,svc.contacts());
         case '/api/settings': { const s=svc.settings(); return s==='{}'?json(404,{error:'Not connected'}):json(200,s); }
         case '/api/devices': return json(200,await devices());
+        case '/api/log': return json(200,svc.log());
+        case '/api/changes': return json(200,svc.changes(query.get('ids')||''));
+        case '/api/repeater': { const r=svc.repeater(query.get('key')||''); return json(r.status,r.body); }
       }
     }
     if(method==='POST' && path==='/api/action') return action(body);
@@ -213,7 +216,7 @@
     if(url.origin!==location.origin || !url.pathname.startsWith('/api/')) return realFetch(input,init);
     const method=String((init&&init.method)||(input&&input.method)||'GET').toUpperCase();
     const body=init && typeof init.body==='string' ? init.body : '';
-    return api(url.pathname,method,body);
+    return api(url.pathname,method,body,url.searchParams);
   };
 
   // ---------------------------------------------------------------- backup and restore

@@ -14,15 +14,16 @@ test('public keys are accepted as bare hex, ignoring spacing and case',()=>{
 test('meshcore contact links fill in the name and type',()=>{
  assert.deepEqual({...ctx.parseContactKeyInput(`meshcore://contact/add?name=Base%20Camp&public_key=${key}&type=3`)},{link:true,key:key.toLowerCase(),name:'Base Camp',type:'room'});
  assert.equal(ctx.parseContactKeyInput(`meshcore://contact/add?name=Sam&public_key=${key}&type=1`).type,'dm');
- assert.match(ctx.parseContactKeyInput(`meshcore://contact/add?name=Rpt&public_key=${key}&type=2`).error,/companion and room/);
+ assert.equal(ctx.parseContactKeyInput(`meshcore://contact/add?name=Rpt&public_key=${key}&type=2`).type,'repeater');
+ assert.equal(ctx.parseContactKeyInput(`meshcore://contact/add?name=Th&public_key=${key}&type=4`).type,'sensor');
  assert.match(ctx.parseContactKeyInput(`meshcore://channel/add?name=Ops&secret=${'a'.repeat(32)}`).error,/not a valid/);
  assert.match(ctx.parseContactKeyInput('meshcore://contact/add?name=Sam').error,/not a valid/);
 });
 test('contact names follow the companion limits',()=>{
  assert.equal(ctx.contactNameError(''),'');
  assert.equal(ctx.contactNameError('a'.repeat(31)),'');
- assert.match(ctx.contactNameError('a'.repeat(32)),/31 bytes/);
- assert.match(ctx.contactNameError('é'.repeat(16)),/31 bytes/);
+ assert.match(ctx.contactNameError('a'.repeat(32)),/too long for the radio/);
+ assert.match(ctx.contactNameError('é'.repeat(16)),/too long for the radio/);
  assert.match(ctx.contactNameError('a\tb'),/control/);
 });
 test('the add-contact form lives in the new chat dialog as its own form',()=>{
@@ -30,4 +31,15 @@ test('the add-contact form lives in the new chat dialog as its own form',()=>{
  assert.match(dialog,/<\/form><form id="addContactForm"/);
  for(const id of ['addContactKey','addContactName','addContactType','addContactSubmit','addContactStatus'])assert.ok(dialog.includes(`id="${id}"`),id);
  assert.match(source,/action\('add-contact',card\?\{card\}:\{key:parsed\.key,name,type:/);
+});
+test('a <public key:type:name> share code fills in the key, name and type',()=>{
+ const k='cbba1f78b16ebd33f85796aaadc533e7519582df7c77bdbc178a0ae5d323d4e1';
+ assert.deepEqual({...ctx.parseContactKeyInput(`<${k}:2:3156_RPTR_NRW>`)},{link:true,key:k,name:'3156_RPTR_NRW',type:'repeater'});
+ assert.deepEqual({...ctx.parseContactKeyInput(` <${k.toUpperCase()}:1:Ann Smith> `)},{link:true,key:k,name:'Ann Smith',type:'dm'});
+ assert.equal(ctx.parseContactKeyInput(`<${k}:3:Base>`).type,'room');
+ assert.equal(ctx.shareCodeInvite(`<${k}:5:Odd>`),null,'unknown type');
+ assert.equal(ctx.shareCodeInvite(`<${k}:2: >`),null,'no name');
+ assert.equal(ctx.shareCodeInvite(`<${k.slice(2)}:2:Short>`),null,'short key');
+ assert.match(ctx.parseContactKeyInput(`<${k}:2:${'x'.repeat(40)}>`).error,/not a valid/,'a name too long for the radio');
+ assert.match(html,/<option value="repeater">Repeater<\/option><option value="sensor">Sensor<\/option>/);
 });

@@ -7,13 +7,13 @@ const source=app.slice(app.indexOf("let signature = '', refreshing = false;"),ap
 const connectionIndicator=app.slice(app.indexOf('function setConnectionIndicator('),app.indexOf('const messageActionCopy='));
 function harness(fetchImpl,view) {
  const elements=new Map();const element=id=>{if(!elements.has(id))elements.set(id,{textContent:'Loading…',hidden:false,value:'',dataset:{},querySelector:()=>({textContent:''}),querySelectorAll:()=>[],setAttribute(k,v){this[k]=v}});return elements.get(id)};
- const context={AbortController,setTimeout,clearTimeout,fetch:fetchImpl,view,document:{},$:element,live:false,latest:600,start:0,span:600,selected:null,zoomMessage:null,zoomReplying:false,closeMessageZoom(){},renderMessageZoom(){},refreshServerProfiles(){},renderConnectionNow(){},activeChannel:0,drafts:[],radioReady:false,channelSlots:new Map(),byteLimits:{dm:160,room:151,channel:0},syncByteNotice(){},channels:[],channelPreferenceIds:new Map(),contactPreferenceIds:new Map(),channelAudioDetector:{reset(){}},processChannelNotifications(){},contacts:new Map(),data:[],mode:'timeline',closeReader(){},syncComposer(){},hardwareSettingsPage(){return false},selectSettingsPage(){},restoreLastChat(){},initialiseChatReadMarks(){},title(){return ''}};
+ const context={AbortController,setTimeout,clearTimeout,fetch:fetchImpl,view,document:{},$:element,live:false,latest:600,start:0,span:600,selected:null,zoomMessage:null,zoomReplying:false,closeMessageZoom(){},renderMessageZoom(){},refreshServerProfiles(){},renderConnectionNow(){},activeChannel:0,drafts:[],radioReady:false,channelSlots:new Map(),byteLimits:{dm:160,room:151,channel:0},syncByteNotice(){},channels:[],channelPreferenceIds:new Map(),contactPreferenceIds:new Map(),channelAudioDetector:{reset(){}},processChannelNotifications(){},contacts:new Map(),data:[],mode:'timeline',closeReader(){},syncComposer(){},hardwareSettingsPage(){return false},selectSettingsPage(){},restoreLastChat(){},initialiseChatReadMarks(){},resetDefaultTrackColors(){},title(){return ''}};
  runInNewContext(connectionIndicator+source,context);return {context,element};
 }
 test('initial API failure replaces loading with an actionable status',async()=>{
  const {context,element}=harness(async()=>({ok:false}),()=>{});await context.refresh();
- assert.equal(element('connection')['aria-label'],'Radio server unavailable');assert.equal(element('connection').dataset.state,'disconnected');
- assert.equal(element('connectionDetail').textContent,'Radio server unavailable');
+ assert.equal(element('connection')['aria-label'],'Farscape isn’t answering');assert.equal(element('connection').dataset.state,'disconnected');
+ assert.equal(element('connectionDetail').textContent,'Farscape isn’t answering');
 });
 test('a refresh keeps the enlarged message current, closes it once removed, and leaves a reply being typed alone',async()=>{
  const kept=[0,100,'Maya','Edited',17],state={connection:'Connected',radio:null,remembered:false,limit:160,channels:[{id:0,name:'#test',messages:[kept]}],contacts:[]};
@@ -41,7 +41,7 @@ test('a stalled state request times out so later polls can leave demo mode',asyn
  const {context,element}=harness((url,{signal})=>{calls++;if(calls>1)return Promise.resolve({ok:true,json:async()=>state});return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted'))));},()=>{});
  context.setTimeout=(fn)=>setTimeout(fn,0);
  await context.refresh();
- assert.equal(element('connection')['aria-label'],'Radio server not responding; retrying');assert.equal(context.live,false);
+ assert.equal(element('connection')['aria-label'],'Farscape isn’t answering; trying again');assert.equal(context.live,false);
  await context.refresh();
  assert.equal(calls,2);assert.equal(context.live,true);
 });

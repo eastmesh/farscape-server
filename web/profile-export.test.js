@@ -1,4 +1,4 @@
-// Settings → Display → Profile: export, import and reset of every browser setting, emoji and sound.
+// Settings → Profile: export, import and reset of every browser setting, emoji and sound.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const app=fs.readFileSync(__dirname+'/app.js','utf8'),html=fs.readFileSync(__dirname+'/index.html','utf8');
 const shortcuts=fs.readFileSync(__dirname+'/button-shortcuts.js','utf8');
@@ -46,16 +46,16 @@ test('older track layout files still import, replacing only the layout',()=>{
 });
 test('imports reject other files and bad conversation entries',()=>{
  const api=load();
- assert.throws(()=>api.parseProfile('nope'),/not valid JSON/);
+ assert.throws(()=>api.parseProfile('nope'),/isn’t a Farscape profile/);
  assert.throws(()=>api.parseProfile('{"format":"other","version":1,"settings":{}}'),/not a Farscape profile/);
  assert.throws(()=>api.parseProfile('{"format":"farscape-profile","version":2,"settings":{}}'),/not a Farscape profile/);
  const clean=api.sanitizeProfileConversations({a:{mode:'custom'},b:{mode:'loud',emoji:'🐝'},c:{mode:'custom',sound:{type:'text/html',data:'AA'}},d:{mode:'custom',sound:{type:'audio/mp3',data:'<script>'}},e:{emoji:'x'.repeat(30)},'':{emoji:'🐝'}});
  assert.deepEqual(JSON.parse(JSON.stringify(clean)),{b:{emoji:'🐝',mode:'default'}});
 });
-test('Display settings offer export, import and reset, and the reload does not save over them',()=>{
+test('The Profile page offers export, import and reset, and the reload does not save over them',()=>{
  for(const id of ['profileExport','profileImport','profileReset','profileStatus'])assert.ok(html.includes(`id="${id}"`),id);
- const display=html.slice(html.indexOf('data-settings-page="display"'),html.indexOf('</section>',html.indexOf('data-settings-page="display"')));
- assert.ok(display.includes('id="profileReset"'),'on the Display page');
+ const profile=html.slice(html.indexOf('data-settings-page="profile"'),html.indexOf('</section>',html.indexOf('data-settings-page="profile"')));
+ assert.ok(html.includes('data-settings-tab="profile"')&&profile.includes('id="profileReset"'),'on the Profile page');
  assert.match(html,/<input id="profileFile" type="file" accept="application\/json,\.json" hidden>/);
  assert.match(app,/window\.addEventListener\('beforeunload',\(\)=>\{if\(profileReloading\)return;/);
  const reset=app.slice(app.indexOf("$('profileReset').onclick"),app.indexOf('location.reload();',app.indexOf("$('profileReset').onclick")));

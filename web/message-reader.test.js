@@ -39,10 +39,31 @@ test('polling leaves a focused composer in place when its host has not changed',
  move(host);assert.equal(calls,0);
  const other={append:host.append};move(other);assert.equal(calls,2);
 });
-test('horizontal swipes navigate without hijacking vertical scrolling',()=>{
- const direction=load('readerSwipeDirection');
- assert.equal(direction(-90,10),1);assert.equal(direction(90,10),-1);
- assert.equal(direction(40,0),0);assert.equal(direction(-90,100),0);
+test('a drag is a swipe when it goes far enough or is flicked, along its main axis',()=>{
+ const axis=load('bubbleSwipeAxis',{BUBBLE_SWIPE_DISTANCE:80,BUBBLE_FLICK_SPEED:.6});
+ const j=v=>JSON.stringify(v);
+ assert.equal(j(axis({dx:-90,dy:10,vx:-.1,vy:0})),j({horizontal:true,sign:-1}),'far enough to the left');
+ assert.equal(j(axis({dx:20,dy:120,vx:0,vy:.2})),j({horizontal:false,sign:1}),'far enough downwards');
+ assert.equal(axis({dx:60,dy:5,vx:.2,vy:0}),null,'short and slow springs back');
+ assert.equal(j(axis({dx:40,dy:5,vx:.9,vy:0})),j({horizontal:true,sign:1}),'a quick flick is enough');
+ assert.equal(axis({dx:40,dy:5,vx:-.9,vy:0}),null,'a flick back the other way is not');
+ assert.equal(axis({dx:20,dy:5,vx:2,vy:0}),null,'a flick still has to move 30px');
+});
+test('big bubbles follow the finger and fly off, or spring back',()=>{
+ assert.match(app,/bubbleSwipe\(\$\('messageZoomBubble'\),\{/,'the enlarged message');
+ assert.match(app,/bubbleSwipe\(\$\('messageZoomReply'\),\{follow:\(dx,dy\)=>\[dx,dy\],decide:gesture=>bubbleSwipeAxis\(gesture\)&&zoomReplying\?\(\)=>closeMessageZoomReply\(\):null\}\);/,'writing and replying put away, keeping the draft');
+ assert.match(app,/follow:\(dx,dy\)=>\[readerAdjacentMessage\(data,zoomMessage,dx<0\?1:-1\)\?dx:dx\*\.3,messageZoomScrolls\(\)\?0:dy\]/,'resisting at either end, and vertically while it scrolls');
+ assert.match(app,/return readerAdjacentMessage\(data,zoomMessage,direction\)\?\(\)=>\{navigateMessageZoom\(direction,!zoomPeek\);hideMessageZoomPeek\(\);\}:null;\}\n\s*return messageZoomScrolls\(\)\?null:\(\)=>closeMessageZoom\(\);/,'sideways steps, up or down closes');
+ assert.match(app,/if\(e\.pointerType==='mouse' \|\| element\.classList\.contains\('flying'\)\)return;/,'touch and pen only: a mouse drag selects text');
+ assert.match(app,/if\(window\.matchMedia\?\.\('\(prefers-reduced-motion: reduce\)'\)\.matches\)\{finish\(\);return;\}/,'no fly-off with reduced motion');
+ const transform=load('bubbleSwipeTransform');
+ assert.equal(transform(48,-10),'translate(48px,-10px) rotate(2deg)');assert.equal(transform(-900,0),'translate(-900px,0px) rotate(-12deg)','the tilt is capped');
+});
+test('every big bubble keeps a drop shadow, length colours included',()=>{
+ assert.match(html,/\.message-zoom-bubble\{[^}]*--zoom-drop:0 14px 44px #000a;box-shadow:var\(--zoom-drop\)/);
+ assert.match(html,/#messageZoomReply\[data-length=room\]\{box-shadow:0 0 0 2px #30a46c99,var\(--zoom-drop\)!important\}/);
+ assert.match(html,/#messageZoomReply\[data-length=near\]\{box-shadow:0 0 0 2px #e5484d99,var\(--zoom-drop\)!important\}/);
+ assert.match(html,/<form id="messageZoomReply" class="message-zoom-bubble message-zoom-reply"/,'writing and replying are big bubbles too');
 });
 test('an automatic mention alone is not a sendable reply',()=>{
  const hasText=load('readerHasReplyText');
@@ -65,10 +86,9 @@ test('pressing and holding a timeline message enlarges it into a large swipeable
  assert.match(app,/\$\('messageZoomBubble'\)\.addEventListener\('dblclick',[^\n]*showMessageZoomActions\(\);\}\);/,'inside the enlarged view, double-click opens the actions');
  assert.match(html,/\.message-zoom-bubble\{[^}]*padding:8px 14px/,'tighter padding');
  assert.doesNotMatch(html+app,/messageActionEnlarge/,'the actions bubble has no Enlarge button');
- assert.match(app,/const buttons=\[\.\.\.\(canRetryMessage\(message\)\?\[messageActionRetry\]:\[\]\),messageActionCopy,messageActionReply,messageActionFavorite\];/);
+ assert.match(app,/const buttons=\[\.\.\.\(canRetryMessage\(message\)\?\[messageActionRetry\]:\[\]\),messageActionCopy,messageActionReply,messageActionFavorite,\.\.\.\(messageBlockTarget\(message\)\?\[messageActionBlock\]:\[\]\),\.\.\.\(title\(message\[0\]\)\?\[messageActionOpen\]:\[\]\)\];/);
  const nav=app.slice(app.indexOf('function navigateMessageZoom('),app.indexOf('function closeMessageZoom('));
  assert.match(nav,/readerAdjacentMessage\(data,zoomMessage,direction\)/);
- assert.match(app,/readerSwipeDirection\(e\.clientX-zoomSwipe\.x,e\.clientY-zoomSwipe\.y\)/);
  assert.match(html,/\.message-zoom-bubble p\{[^}]*font-size:clamp\(/);
  const position=load('messageZoomPosition');
  const news='NEWS\n\nROGUE REPEATER UPDATE 🚨 \n\nBreaking news! One of the prime suspects in the case of the Rogue Repeater has been switched';
@@ -86,7 +106,7 @@ test('enlarged message arrows are a saved option and press-and-hold opens the ac
  const show=app.slice(app.indexOf('function showMessageActionsBubble('),app.indexOf('messageActionFavorite.onclick='));
  assert.match(show,/inZoom=zoom\.open,host=inZoom\?zoom:messageActionsHome/);
  const reply=app.slice(app.indexOf('messageActionReply.onclick='));
- assert.match(reply,/if\(\$\('messageZoomDialog'\)\.open\)\{zoomMessage=message;openMessageZoomReply\(\);return;\}\n  openTimelineComposer/,'Reply inside the enlarged view switches it to reply mode');
+ assert.match(reply,/if\(\$\('messageZoomDialog'\)\.open\)\{zoomMessage=message;openMessageZoomReply\(\);return;\}\n  if\(mode==='chat'\)\{replyInChat\(message\);return;\}\n  openTimelineComposer/,'Reply inside the enlarged view switches it to reply mode');
 });
 test('the enlarged message has no header, backdrop or hint, and a click off the bubble closes it',()=>{
  const dialog=html.slice(html.indexOf('<dialog id="messageZoomDialog"'),html.indexOf('</dialog>',html.indexOf('<dialog id="messageZoomDialog"')));
@@ -117,7 +137,7 @@ test('reply mode turns the big bubble into a big reply bubble',()=>{
  const calls=[],ctx={zoomReplying:true,$:id=>id==='messageActionsBubble'?{hidden:true}:{contains:()=>false},closeMessageActionsBubble:()=>calls.push('actions'),closeMessageZoomReply:()=>calls.push('reply'),closeMessageZoom:()=>calls.push('zoom')};
  const layered=runInNewContext('('+app.match(/function dismissMessageZoom\(\)\{[^]*?\n\}/)[0]+')',ctx);
  layered();ctx.zoomReplying=false;layered();assert.deepEqual(calls,['reply','zoom'],'Escape leaves reply mode before closing');
- assert.match(app,/function navigateMessageZoom\(direction\)\{\n  if\(zoomReplying\)return;/);
+ assert.match(app,/function navigateMessageZoom\(direction,animate=true\)\{\n  if\(zoomReplying\)return;/);
 });
 test('the large view can write a new message to a track, with no quoted message',()=>{
  assert.match(html,/<select id="trackClickAction"><option value="select">Selects it \(double click focuses it\)<\/option><option value="compose">Writes a message \(double click for the large bubble\)<\/option><\/select>/);
@@ -125,4 +145,17 @@ test('the large view can write a new message to a track, with no quoted message'
  assert.match(open,/input\.value=timelineComposerDrafts\.get\(key\)\|\|'';/,'shares drafts with the floating composer');
  assert.match(app,/if\(restore && composing\)closeMessageZoom\(\);/,'leaving a new message closes the view');
  assert.match(app,/form\.dataset\.compose\?\{drafts:timelineComposerDrafts,key:form\.dataset\.destination\}:\{drafts:timelineReplyDrafts,key:form\.dataset\.replyKey\}/);
+});
+
+test('swiping to another message brings it in behind the old one as you drag',()=>{
+ assert.match(html,/<article id="messageZoomPeek" class="message-zoom-bubble message-zoom-peek" aria-hidden="true" hidden><strong id="messageZoomPeekMeta"><\/strong><p id="messageZoomPeekBody"><\/p><\/article>/);
+ assert.match(html,/\.message-zoom-bubble\.dragging,\.message-zoom-bubble\.settling,\.message-zoom-bubble\.flying\{position:relative;z-index:1\}/,'the old bubble stays on top');
+ assert.match(app,/moved:moveMessageZoomPeek,released:releaseMessageZoomPeek,/);
+ assert.match(app,/const progress=Math\.min\(1,Math\.abs\(dx\)\/\(zoomPeek\.width\*\.6\)\);/,'it comes in as far as the drag has gone');
+ assert.match(app,/styleMessageZoomBubble\(next,peek\);/,'dressed as the bubble will be');
+ assert.match(app,/navigateMessageZoom\(direction,!zoomPeek\)/,'no second slide-in once it has come in');
+ const code=app.slice(app.indexOf('function messageZoomPeekTransform('),app.indexOf('function hideMessageZoomPeek('));
+ const ctx={};runInNewContext(code+';this.messageZoomPeekTransform=messageZoomPeekTransform;',ctx);
+ assert.equal(ctx.messageZoomPeekTransform(1,1,400),'translate(180px,-50%) scale(0.88)','the next message waits off to the right');
+ assert.equal(ctx.messageZoomPeekTransform(-1,0,400),'translate(0px,-50%) scale(1)','and ends in place');
 });

@@ -14,3 +14,7 @@ test('DM and room track names have accessible type icons',()=>{
  assert.match(source,/track-type-icon/);
  assert.match(source,/row\(name,i,kind\)/);
 });
+test('a DM or room track showing its emoji drops the envelope or house icon',()=>{
+ assert.match(source,/if\(\(kind==='dm' \|\| kind==='room'\) && !title\.classList\.contains\('has-track-emoji'\)\) \{/);
+ assert.ok(source.indexOf('fillChannelTrackLabel(title,kind,i,label);')<source.indexOf("!title.classList.contains('has-track-emoji')"),'checked after the label is filled');
+});

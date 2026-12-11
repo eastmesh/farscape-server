@@ -10,7 +10,7 @@ test('unchanged live ruler positions do not rewrite styles while pixel movement 
  const tick={dataset:{tickTime:'100'},style:style(),hidden:false,classList:{toggle(){},contains:()=>true}};
  const marker={style:style()}; const lane={clientWidth:500,querySelectorAll:()=>[tick],querySelector:()=>marker};
  const board={style:style()};
- const ctx={span:600,liveTrack:true,liveMarkerFraction:.5,window:{devicePixelRatio:1},$:()=>board,rulerTickStep:()=>60};
+ const ctx={span:600,liveTrack:true,liveMarkerFraction:.5,window:{devicePixelRatio:1},$:()=>board,rulerTickStep:()=>60,positionRulerSky(){}};
  runInNewContext(code,ctx);ctx.positionRulerTicks(lane,0);writes=0;
  ctx.positionRulerTicks(lane,.1);assert.equal(writes,0,'subpixel frame should not mutate unchanged styles');
  ctx.positionRulerTicks(lane,2);assert.ok(writes>0,'pixel movement updates positions');

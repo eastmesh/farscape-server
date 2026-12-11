@@ -31,7 +31,11 @@ test('chat keeps the scroll of the chat it re-renders, restores it on return, an
   assert.match(fn,/restoreChatScroll\(log,chatRecord\(id\)\?\.scroll,same\?null:divider\);/);
   assert.match(fn,/markVisibleChatRead\(id\);/);
   assert.doesNotMatch(fn,/scrollTop = \$\('messages'\)\.scrollHeight/,'no longer always jumps to the bottom');
-  assert.match(app,/if\(next!=='chat'\) chatShown=null;/,'returning to chat recomputes the divider');
+  assert.match(app,/if\(next!=='chat'\)\{chatShown=null;chatRendered=\{look:'',items:\[\]\};\}/,'returning to chat recomputes the divider and redraws');
+  // A poll that changes nothing in the open chat leaves its log (and scroll) alone; new messages are only appended.
+  assert.match(fn,/const grows=same && look===chatRendered\.look && sigs\.length>=old\.length && old\.every\(\(sig,i\)=>sig===sigs\[i\]\);/);
+  assert.match(fn,/log\.append\(\.\.\.items\.slice\(old\.length\)\);\n\s*if\(atBottom\)log\.scrollTop=log\.scrollHeight;/);
+  assert.match(fn,/sigs\.push\(`divider:\$\{key\}`\)/,'the unread line\'s count changing does not force a redraw');
   assert.match(app,/initialiseChatReadMarks\(\);\n\s*restoreLastChat\(\);/);
   assert.match(html,/\.chatlog \.unread-divider\{/);
   assert.match(html,/\.unread-count\{/);

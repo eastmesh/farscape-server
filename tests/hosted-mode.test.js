@@ -152,7 +152,7 @@ test('the whole service runs in the browser build: connect, sync, send, and keep
   assert.equal(pub.messages[0][2], 'Gary');
 
   // Same request and answer as POST /api/action.
-  assert.deepEqual(s.action({ op: 'send', destination: pub.id, text: 'Hello from the browser' }), { status: 202, body: { accepted: true } });
+  assert.deepEqual(s.action({ op: 'send', destination: pub.id, text: 'Hello from the browser' }), { status: 202, body: { accepted: true, changes: [] } });
   await run.until('the post to reach the radio', () => (opts.channelPosts || []).length > 0);
   assert.deepEqual(opts.channelPosts, ['Hello from the browser']);
   const sent = await run.until('the post to show as sent', st => st.channels.find(c => c.id === pub.id).messages.some(m => m[3] === 'Hello from the browser' && m[5] !== 'Sending'));

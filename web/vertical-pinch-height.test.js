@@ -40,12 +40,23 @@ test('a vertical pinch resizes a track or a closed group, not an open one', () =
   assert.equal(pinchHeightTarget(null),null);
 });
 
-test('a vertical pinch previews like the resize edge and saves when the fingers lift', () => {
+test('a vertical pinch resizes every track by the same number of lines and saves when the fingers lift', () => {
   const move=app.slice(app.indexOf("board.addEventListener('pointermove',e=>{\n  const touch=timelineTouches"),app.indexOf('function endTimelineTouch('));
-  assert.match(move,/trackHeightFromDrag\(state\.startLines,geometry\.gapY-timelinePinch\.gapY,trackHeightForLines\(1,mobile\)\)/);
-  assert.match(move,/previewTrackResize\(state,lines\)/);
+  assert.match(move,/trackHeightFromDrag\(state\.startLines,geometry\.gapY-timelinePinch\.gapY,trackHeightForLines\(1,mobile\)\),delta=lines-state\.startLines/);
+  assert.match(move,/applyTrackHeightDelta\(state\.snapshot,delta,false\)/);
   const end=app.slice(app.indexOf('function endTimelineTouch('),app.indexOf("for(const type of ['pointerup','pointercancel']) board.addEventListener(type,endTimelineTouch"));
-  assert.match(end,/setTrackGroupHeight\(resized\.groupId,resized\.currentLines\)/);
-  assert.match(end,/setTrackHeight\(resized\.kind,resized\.trackId,resized\.currentLines\)/);
-  assert.match(end,/if\(e\.type!=='pointerup'\) timeline\(\);/,'a cancelled pinch puts the old height back');
+  assert.match(end,/applyTrackHeightDelta\(resized\.snapshot,e\.type==='pointerup'\?resized\.delta:0,e\.type==='pointerup'\)/,'lifting saves; a cancelled pinch puts every height back');
+  const saved={},calls=[];
+  const ctx={trackHeightLines:2,trackHeightOverrides:{'channel:a':4,'dm:b':1},trackGroups:[{id:'g1',heightLines:6},{id:'g2',heightLines:null}],
+    localStorage:{setItem:(k,v)=>saved[k]=v},TRACK_HEIGHT_LINES_STORAGE:'lines',persistTrackHeights:()=>calls.push('heights'),persistTrackGroups:()=>calls.push('groups'),
+    syncTrackHeightSlider(){},timeline:()=>calls.push('draw'),stepTrackHeight:(l,d)=>Math.min(40,Math.max(1,l+d))};
+  vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('function snapshotTrackHeights('),app.indexOf('// The selected track (the one a click')),ctx);
+  const snap=ctx.snapshotTrackHeights();
+  ctx.applyTrackHeightDelta(snap,2,false);
+  assert.equal(ctx.trackHeightLines,4);assert.deepEqual({...ctx.trackHeightOverrides},{'channel:a':6,'dm:b':3});
+  assert.deepEqual(ctx.trackGroups.map(g=>g.heightLines),[8,null]);assert.deepEqual(calls,['draw'],'a preview is not saved');
+  ctx.applyTrackHeightDelta(snap,-3,true);
+  assert.equal(ctx.trackHeightLines,1,'never below one line');assert.deepEqual({...ctx.trackHeightOverrides},{},'tracks that land on the common height follow it');
+  assert.deepEqual(ctx.trackGroups.map(g=>g.heightLines),[3,null]);assert.equal(saved.lines,'1');assert.deepEqual(calls.slice(1),['heights','groups','draw']);
+  ctx.applyTrackHeightDelta(snap,0,false);assert.equal(ctx.trackHeightLines,2);assert.deepEqual({...ctx.trackHeightOverrides},{'channel:a':4,'dm:b':1},'back where it began');
 });

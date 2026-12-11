@@ -5,7 +5,7 @@ let indexedDB;try{({indexedDB}=require('fake-indexeddb'));}catch{}
 function fixture(store){
  const elements={};function $(id){return elements[id]||(elements[id]={value:'',textContent:'',disabled:false,files:[],addEventListener(){},querySelectorAll(){return []},showModal(){this.open=true},close(){this.open=false}})}
  const ctx={$,radioReady:false,channelSlots:new Map(),contacts:new Map([[1,{kind:'dm'}],[2,{kind:'dm'}]]),contactPreferenceIds:new Map([[1,'alice'],[2,'bob']]),channelPreferenceIds:new Map(),channelEmojis:{},channelSoundModes:{},channelSoundKeys:{},trackColor:()=> '#123456',applyTrackColor(){},window:{ChannelAudio:audio,addEventListener(){}},localStorage:{setItem(){}},channelAudioStore:store,mode:'timeline',timeline(){}};
- vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('let channelSettingsTarget=null'),app.indexOf('function processChannelNotifications(')),ctx);return {ctx,$};
+ ctx.firstNameEmoji=()=>'';vm.createContext(ctx);vm.runInContext(app.slice(app.indexOf('let channelSettingsTarget=null'),app.indexOf('function processChannelNotifications(')),ctx);return {ctx,$};
 }
 function storeFixture(){
  const records=new Map();return {records,getAllRecords:async()=>[...records],getRecord:async k=>records.get(k),readRecord:async k=>({record:records.get(k),blob:undefined}),get:async()=>undefined,saveRecord:async(k,revision,v)=>{const current=records.get(k);if((current?.revision||0)!==revision)throw Error('changed in another tab');const record={...v,revision:revision+1};records.set(k,record);return record}};

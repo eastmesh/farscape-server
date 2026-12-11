@@ -29,17 +29,51 @@ fn save_channels_at(dir: &Path, pubkey: &[u8; 32], channels: &[crate::app::Chann
 fn contact_cache_path(dir: &Path, pubkey: &[u8; 32]) -> PathBuf {
     dir.join(format!("contacts-{}.json", hex(pubkey)))
 }
-fn load_contacts_at(dir: &Path, pubkey: &[u8; 32]) -> Vec<crate::proto::Contact> {
+fn load_contacts_at(dir: &Path, pubkey: &[u8; 32]) -> Vec<crate::radio::Contact> {
     let data = files::read_limited(&contact_cache_path(dir, pubkey), 4_194_304);
     let Some(values) = data.and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok()) else { return Vec::new() };
-    values.iter().filter_map(|v| crate::proto::contact_from_record(&unhex(v)?)).collect()
+    values.iter().filter_map(|v| crate::radio::Contact::from_record(&unhex(v)?)).collect()
 }
-fn save_contacts_at(dir: &Path, pubkey: &[u8; 32], contacts: &[crate::proto::Contact]) -> std::io::Result<()> {
-    let records: Vec<String> = contacts.iter().map(|c| hex(&crate::proto::contact_record(c))).collect();
+fn save_contacts_at(dir: &Path, pubkey: &[u8; 32], contacts: &[crate::radio::Contact]) -> std::io::Result<()> {
+    let records: Vec<String> = contacts.iter().map(|c| hex(&c.to_record())).collect();
     write_private(&contact_cache_path(dir, pubkey), &serde_json::to_vec(&records)?)
 }
-pub fn load_contacts(pubkey: &[u8; 32]) -> Vec<crate::proto::Contact> { load_contacts_at(&crate::util::data_dir(), pubkey) }
-pub fn save_contacts(pubkey: &[u8; 32], contacts: &[crate::proto::Contact]) -> std::io::Result<()> { save_contacts_at(&crate::util::data_dir(), pubkey, contacts) }
+// Every contact a radio has had, kept on the server so a contact the radio drops (to make room, say) can be added back,
+// and is still known as a room or a companion. Per radio, alongside its contact list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnownContact {
+    pub pubkey: [u8; 32],
+    pub kind: u8,
+    pub name: String,
+    /// When it left the radio, and who removed it ("radio" or "you"); `None` while it is on the radio.
+    pub removed: Option<(u64, String)>,
+}
+fn known_contacts_path(dir: &Path, pubkey: &[u8; 32]) -> PathBuf { dir.join(format!("contacts-known-{}.json", hex(pubkey))) }
+fn load_known_contacts_at(dir: &Path, pubkey: &[u8; 32]) -> Vec<KnownContact> {
+    let data = files::read_limited(&known_contacts_path(dir, pubkey), 16_777_216);
+    let Some(values) = data.and_then(|b| serde_json::from_slice::<Vec<serde_json::Value>>(&b).ok()) else { return Vec::new() };
+    values.iter().filter_map(|v| {
+        let pubkey: [u8; 32] = unhex(v["key"].as_str()?)?.try_into().ok()?;
+        let removed = v["removedAt"].as_u64().map(|at| (at, v["removedBy"].as_str().unwrap_or("radio").to_string()));
+        Some(KnownContact { pubkey, kind: u8::try_from(v["kind"].as_u64()?).ok()?, name: v["name"].as_str()?.to_string(), removed })
+    }).collect()
+}
+fn save_known_contacts_at(dir: &Path, pubkey: &[u8; 32], list: &[KnownContact]) -> std::io::Result<()> {
+    let records: Vec<_> = list.iter().map(|k| {
+        let mut v = serde_json::json!({"key":hex(&k.pubkey),"kind":k.kind,"name":k.name});
+        if let Some((at, by)) = &k.removed { v["removedAt"] = (*at).into(); v["removedBy"] = by.clone().into(); }
+        v
+    }).collect();
+    write_private(&known_contacts_path(dir, pubkey), &serde_json::to_vec(&records)?)
+}
+pub fn load_known_contacts(pubkey: &[u8; 32]) -> Vec<KnownContact> { load_known_contacts_at(&crate::util::data_dir(), pubkey) }
+pub fn save_known_contacts(pubkey: &[u8; 32], list: &[KnownContact]) -> std::io::Result<()> {
+    let dir = crate::util::data_dir();
+    files::create_dir_all(&dir)?;
+    save_known_contacts_at(&dir, pubkey, list)
+}
+pub fn load_contacts(pubkey: &[u8; 32]) -> Vec<crate::radio::Contact> { load_contacts_at(&crate::util::data_dir(), pubkey) }
+pub fn save_contacts(pubkey: &[u8; 32], contacts: &[crate::radio::Contact]) -> std::io::Result<()> { save_contacts_at(&crate::util::data_dir(), pubkey, contacts) }
 
 // The number the web page knows each conversation by. Kept on disk so a conversation keeps its number when the service
 // restarts: the page stores track order, groups, hidden and added tracks by these numbers.
@@ -324,6 +358,25 @@ impl Settings {
     pub fn get(&self, k: &str) -> Option<&str> {
         self.map.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
     }
+    /// Set a value, or remove it when empty. [`Settings::save`] keeps it.
+    pub fn set(&mut self, k: &str, v: &str) {
+        match self.map.iter_mut().find(|(a, _)| a == k) {
+            Some(entry) if !v.is_empty() => entry.1 = v.to_string(),
+            Some(_) => self.map.retain(|(a, _)| a != k),
+            None if !v.is_empty() => self.map.push((k.to_string(), v.to_string())),
+            None => {}
+        }
+    }
+    fn text(&self) -> String {
+        self.map.iter().map(|(k, v)| format!("{k}={}\n", esc(v))).collect()
+    }
+    /// Write the settings back to their file. Tests keep theirs in memory, so one test's settings never reach another.
+    pub fn save(&self) -> std::io::Result<()> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        write_private(&Self::path(), self.text().as_bytes())
+    }
 }
 
 #[cfg(test)]
@@ -375,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    fn the_record_of_contacts_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("mc-known-contacts-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = vec![
+            KnownContact { pubkey: [5; 32], kind: crate::radio::kind::ROOM, name: "Hut".into(), removed: Some((1700, "radio".into())) },
+            KnownContact { pubkey: [6; 32], kind: crate::radio::kind::COMPANION, name: "Ann 🚲".into(), removed: None },
+        ];
+        save_known_contacts_at(&dir, &[1; 32], &list).unwrap();
+        assert_eq!(load_known_contacts_at(&dir, &[1; 32]), list);
+        assert!(load_known_contacts_at(&dir, &[2; 32]).is_empty(), "kept per radio");
+        std::fs::write(known_contacts_path(&dir, &[3; 32]), b"not json").unwrap();
+        assert!(load_known_contacts_at(&dir, &[3; 32]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn channel_cache_survives_reload_and_is_scoped_by_radio() {
         let dir = std::env::temp_dir().join(format!("mc-channel-cache-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -394,7 +464,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mc-contact-cache-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let c = crate::proto::Contact { pubkey: [5; 32], kind: crate::proto::ADV_CHAT, flags: 0, out_path_len: crate::proto::OUT_PATH_UNKNOWN, out_path: [0; 64], name: "Ann".into(), last_advert: 7, lat: 0.0, lon: 0.0, lastmod: 0 };
+        let c = crate::radio::Contact { last_advert: 7, ..crate::radio::Contact::new([5; 32], crate::radio::kind::COMPANION, "Ann") };
         save_contacts_at(&dir, &[1; 32], &[c]).unwrap();
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(contact_cache_path(&dir, &[1; 32])).unwrap().permissions().mode() & 0o777, 0o600); }
         let loaded = load_contacts_at(&dir, &[1; 32]);
@@ -477,6 +547,17 @@ mod tests {
         assert_eq!(reopened.names.get(&b).map(String::as_str), Some("#kept"));
         assert!(!reopened.names.contains_key(&a));
         assert_eq!(h[&b].iter().map(|m| (m.id, m.status)).collect::<Vec<_>>(), vec![(2, Status::Delivered(6)), (3, Status::Sent)]);
+    }
+
+    #[test]
+    fn settings_are_written_as_they_are_read() {
+        let mut settings = Settings { map: vec![("theme".into(), "dark".into())] };
+        settings.set("blocked_names", "Bob\nAl\\ice");
+        settings.set("theme", "");
+        settings.set("unused", "");
+        assert_eq!(settings.text(), "blocked_names=Bob\\nAl\\\\ice\n");
+        let read: Vec<(String, String)> = settings.text().lines().filter_map(|l| l.split_once('=').map(|(k, v)| (k.to_string(), unesc(v)))).collect();
+        assert_eq!(read, settings.map);
     }
 
     #[test]

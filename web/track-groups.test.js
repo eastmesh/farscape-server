@@ -192,3 +192,24 @@ test('in the compact track column a group header is cut to its bar, as a track h
  assert.match(app,/bar\.style\.height=bar\.style\.minHeight=`\$\{focused\?rowHeight:rowHeight\+2\}px`;r\.style\.setProperty\('--group-bar-height',bar\.style\.height\);/);
  assert.match(app,/groupBar\.style\.height=groupBar\.style\.minHeight=`\$\{height\+2\}px`;row\.style\.setProperty\('--group-bar-height',groupBar\.style\.height\);/,'and while its edge is dragged');
 });
+
+test('dragging one track by its handle into a group joins it, and out of one leaves it',()=>{
+ const vm=require('node:vm'),src=require('node:fs').readFileSync(__dirname+'/app.js','utf8');
+ // A board of rows: a plain track, a group bar with one member, then another plain track.
+ const board={children:[],insertBefore(node,ref){const list=this.children;const i=list.indexOf(node);if(i>=0)list.splice(i,1);const j=ref?list.indexOf(ref):list.length;list.splice(j<0?list.length:j,0,node);}};
+ const row=(data,top)=>{const r={dataset:data,classList:{on:false,toggle(c,v){this.on=v;}},top,getBoundingClientRect(){return {top:this.top,bottom:this.top+100,height:100};},matches:()=>true,after(n){board.insertBefore(n,board.children[board.children.indexOf(this)+1]||null);}};
+  Object.defineProperty(r,'previousElementSibling',{get(){return board.children[board.children.indexOf(r)-1]||null;}});
+  Object.defineProperty(r,'nextElementSibling',{get(){return board.children[board.children.indexOf(r)+1]||null;}});return r;};
+ const a=row({trackKey:'channel:0'},0),bar=row({trackGroupRow:'g1'},100),m=row({trackKey:'channel:1',trackGroup:'g1'},200),b=row({trackKey:'channel:2'},300);
+ board.children.push(a,bar,m,b);board.querySelectorAll=()=>[bar];
+ const ctx={$:()=>board};vm.createContext(ctx);
+ vm.runInContext(src.slice(src.indexOf('function dragTrackOver('),src.indexOf('function reorderBlockElements(')),ctx);
+ const order=()=>board.children.map(r=>r.dataset.trackKey||'bar').join(' ');
+ const state={row:b};
+ ctx.dragTrackOver(state,m,280);assert.equal(order(),'channel:0 bar channel:1 channel:2');assert.equal(state.group,'g1','below a member joins its group');assert.equal(bar.classList.on,true,'and outlines the bar');
+ ctx.dragTrackOver(state,bar,180);assert.equal(order(),'channel:0 bar channel:2 channel:1');assert.equal(state.group,'g1','the lower half of the bar joins as the first track');
+ ctx.dragTrackOver(state,bar,120);assert.equal(order(),'channel:0 channel:2 bar channel:1');assert.equal(state.group,null,'the upper half goes above the group, ungrouped');assert.equal(bar.classList.on,false);
+ ctx.dragTrackOver(state,a,20);assert.equal(order(),'channel:2 channel:0 bar channel:1');assert.equal(state.group,null);
+ ctx.dragTrackOver(state,null,900);assert.equal(order(),'channel:0 bar channel:1 channel:2');assert.equal(state.group,null,'below the last track is the end, ungrouped');
+ assert.match(src,/regrouped=!!key && e\.type==='pointerup' && state\.moved && state\.group!==undefined && state\.group!==trackGroupOf\(key\);\n    if\(regrouped\)\{setTrackGroup\(key,state\.group\);/);
+});

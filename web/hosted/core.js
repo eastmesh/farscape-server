@@ -73,6 +73,11 @@
         state:()=>{ x.fs_state(); return text(); },
         settings:()=>{ x.fs_settings(); return text(); },
         contacts:()=>{ x.fs_contacts(); return text(); },
+        /** GET /api/repeater?key=: {status, body}. */
+        repeater:key=>{ call(x.fs_repeater,enc.encode(String(key))); return JSON.parse(text()); },
+        /** GET /api/log and /api/changes?ids= (numbers, comma-separated). */
+        log:()=>{ x.fs_log(); return text(); },
+        changes:ids=>{ call(x.fs_changes,enc.encode(String(ids))); return text(); },
         /** Same as POST /api/action: {status, body}. */
         action:req=>{
           call(x.fs_action,enc.encode(typeof req==='string'?req:JSON.stringify(req)));

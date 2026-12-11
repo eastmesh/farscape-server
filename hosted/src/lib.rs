@@ -113,7 +113,7 @@ mod abi {
     /// `ptr` must point to `len` readable bytes.
     #[no_mangle]
     pub unsafe extern "C" fn fs_serial_wrap(ptr: *const u8, len: usize) {
-        set_out(meshcore_web::proto::serial_wrap(input(ptr, len)));
+        set_out(meshcore_web::radio::transport::stream::wrap(input(ptr, len)));
     }
 
 
@@ -162,6 +162,27 @@ mod abi {
     #[no_mangle]
     pub extern "C" fn fs_contacts() {
         set_out_str(page(|h| h.contacts()).unwrap_or_default());
+    }
+
+    /// # Safety
+    /// `ptr` must point to `len` bytes of UTF-8: the repeater's key in hex.
+    #[no_mangle]
+    pub unsafe extern "C" fn fs_repeater(ptr: *const u8, len: usize) {
+        let key = String::from_utf8_lossy(input(ptr, len)).into_owned();
+        set_out_str(page(|h| h.repeater(&key)).unwrap_or_default());
+    }
+
+    #[no_mangle]
+    pub extern "C" fn fs_log() {
+        set_out_str(page(|h| h.log()).unwrap_or_default());
+    }
+
+    /// # Safety
+    /// `ptr` must point to `len` bytes of UTF-8: change numbers, comma-separated.
+    #[no_mangle]
+    pub unsafe extern "C" fn fs_changes(ptr: *const u8, len: usize) {
+        let ids = String::from_utf8_lossy(input(ptr, len)).into_owned();
+        set_out_str(page(|h| h.changes(&ids)).unwrap_or_default());
     }
 
     /// # Safety

@@ -21,7 +21,7 @@ rm -rf "$out"
 mkdir -p "$out/assets" "$out/fonts" "$out/browser"
 
 # The interface.
-cp web/channel-audio.js web/app.js web/button-shortcuts.js web/global-search.js web/manifest.webmanifest "$out/"
+cp web/color-picker.js web/channel-audio.js web/app.js web/repeater-admin.js web/button-shortcuts.js web/global-search.js web/manifest.webmanifest "$out/"
 cp web/assets/*.png "$out/assets/"
 # The licence and the notices for the code and fonts the site ships.
 cp LICENSE THIRD-PARTY-NOTICES.txt "$out/"

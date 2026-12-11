@@ -30,6 +30,6 @@ test('bubble reply prefills the sender mention and refuses a mention-only reply'
   const app = require('node:fs').readFileSync(__dirname + '/app.js', 'utf8');
   const assert = require('node:assert/strict');
   assert.match(app, /const initial=readerReplyDraft\(''/);
-  assert.match(app, /\{text:initial\.text,autoPrefix:initial\.autoPrefix,draftKey:messageKey\(message\)\}/);
+  assert.match(app, /\{text:initial\.text,autoPrefix:initial\.autoPrefix,draftKey:messageKey\(message\),message\}/);
   assert.match(app, /!readerHasReplyText\(original,input\.dataset\.replyPrefix\|\|''\)/);
 });

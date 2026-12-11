@@ -7,14 +7,14 @@ function load(now=1_000_000){
   return ctx.api;
 }
 test('the page is a settings tab that needs a radio',()=>{
-  assert.match(html,/<button type="button" data-settings-tab="contacts" aria-pressed="false" disabled>Contacts<\/button>/);
+  assert.match(html,/<button type="button" data-settings-tab="contacts" aria-pressed="false" disabled><svg class="settings-tab-icon"[^>]*>.*?<\/svg>Contacts<\/button>/);
   assert.match(html,/data-settings-page="contacts"/);
   assert.match(app,/function hardwareSettingsPage\(page\) \{ return \['radio','device','contacts','advanced'\]\.includes\(page\); \}/);
   for(const id of ['contactsHeardList','contactsList','contactsAddAll','contactsReload','contactsAddKey','contactsAutoAddSettings','contactsSearch','contactsType','contactsSort'])assert.match(html,new RegExp(`id="${id}"`),id);
 });
 test('auto-add rules are explained, including why heard nodes were not saved',()=>{
   const {autoAddText}=load();
-  assert.deepEqual({...autoAddText({manualAdd:false})},{limited:false,text:'The radio saves every node it hears advertising as a contact.'});
+  assert.deepEqual({...autoAddText({manualAdd:false})},{limited:false,text:'The radio adds every radio it hears announcing itself to your contacts.'});
   assert.match(autoAddText({manualAdd:true,autoadd:{config:0b00011,hops:3}}).text,/^The radio only saves companions heard within 3 hops; other nodes/);
   assert.match(autoAddText({manualAdd:true,autoadd:{config:0b10100,hops:0}}).text,/only saves repeaters, sensors;/);
   assert.match(autoAddText({manualAdd:true,autoadd:null}).text,/saves no new contacts by itself/);

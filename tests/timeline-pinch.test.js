@@ -10,7 +10,7 @@ function harness({live=false}={}){
  const lane={clientWidth:100,closest:sel=>sel.split(',').includes('.lane')?lane:null,getBoundingClientRect:()=>({left:0,width:100})};
  const clip={closest:sel=>sel.split(',').includes('.lane')||sel==='.clip'?clip:null,dispatchEvent:e=>{cancels.push(e);for(const fn of handlers.pointercancel||[])fn(e);}}; // board capture listeners see it too
  const board={addEventListener:(name,fn)=>(handlers[name]||=[]).push(fn),setPointerCapture(){},classList:{remove(){}}};
- const ctx={board,timelineLanes:'.lane,.track-group-bar',start:1000,span:600,MIN_TIME_SPAN:60,MAX_TIME_SPAN:86400,liveTrack:live,followLive:false,drag:{holdTimer:0,renderFrame:0},reorderDrag:undefined,trackResize:undefined,Math,
+ const ctx={board,document:{elementFromPoint:()=>null},timelineLanes:'.lane,.track-group-bar',start:1000,span:600,MIN_TIME_SPAN:60,MAX_TIME_SPAN:86400,liveTrack:live,followLive:false,drag:{holdTimer:0,renderFrame:0},reorderDrag:undefined,trackResize:undefined,Math,trackHeightLines:1,snapshotTrackHeights:()=>({}),
    timeline:()=>renders.push([ctx.start,ctx.span]),zoom:(...a)=>zooms.push(a),clearTimeout(){},performance:{now:()=>0},
    PointerEvent:class{constructor(type,init){this.type=type;Object.assign(this,init)}},
    requestAnimationFrame:fn=>{frames.set(++id,fn);return id},cancelAnimationFrame:n=>frames.delete(n)};

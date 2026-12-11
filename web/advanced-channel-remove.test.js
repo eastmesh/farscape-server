@@ -2,19 +2,21 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=fs.readFileSync(__dirname+'/app.js','utf8'),html=fs.readFileSync(__dirname+'/index.html','utf8');
 
 test('advanced channels offer removal from the radio behind a confirmation box',()=>{
-  assert.match(source,/button\(row,'Remove from radio',async\(\)=>\{const answer=await confirmRemoval\(\{title:`Remove \$\{name\}\?`,[^]*?history:'Also delete its message history from this browser'\}\);if\(answer\) await queue\('channel',\{slot,remove:true,confirm:'REMOVE',clearHistory:answer\.clearHistory\}\)/);
+  assert.match(source,/button\(row,'Remove from radio',async\(\)=>\{const answer=await confirmRemoval\(\{title:`Remove \$\{name\}\?`,[^]*?history:'Also delete its message history from this browser'\}\);if\(answer\) await queue\('channel',\{slot,remove:true,confirm:'REMOVE',clearHistory:answer\.clearHistory\},'Removed\.'\)/);
 });
 
 test('the track settings dialog removes any chat type from the radio after a confirmation box',()=>{
   assert.match(html,/<button id="channelSettingsDelete" type="button" hidden>Remove channel from radio<\/button>/);
   assert.match(source,/\$\('channelSettingsDelete'\)\.hidden=!\(radioReady && \(kind==='channel'\?channelSlots\.has\(id\):contacts\.get\(id\)\?\.kind===kind\)\)/);
   assert.match(source,/textContent=`Remove \$\{kind==='channel'\?'channel':kind==='room'\?'room':'contact'\} from radio`/);
+  const helper=source.slice(source.indexOf('async function removeConversation('),source.indexOf("$('channelSettingsClearHistory').onclick"));
+  assert.match(helper,/const answer=await confirmRemoval\(\{title:`Remove \$\{target\.name\}\?`/);
+  assert.match(helper,/history:'Also delete its message history from this browser'/);
+  assert.match(helper,/if\(!answer \|\| !conversationOnRadio\(target\) \|\| !proceed\(\)\)return false;/);
+  assert.match(helper,/action\('channel',\{slot:channelSlots\.get\(target\.id\),remove:true,confirm:'REMOVE',clearHistory:answer\.clearHistory\}\)/);
+  assert.match(helper,/action\('remove-contact',\{destination:target\.id,confirm:'REMOVE',clearHistory:answer\.clearHistory\}\)/);
   const handler=source.slice(source.indexOf("$('channelSettingsDelete').onclick"),source.indexOf("$('channelSettingsColor').addEventListener"));
-  assert.match(handler,/const answer=await confirmRemoval\(\{title:`Remove \$\{target\.name\}\?`/);
-  assert.match(handler,/history:'Also delete its message history from this browser'/);
-  assert.match(handler,/if\(!answer \|\| channelSettingsTarget!==target\)return;/);
-  assert.match(handler,/action\('channel',\{slot:channelSlots\.get\(target\.id\),remove:true,confirm:'REMOVE',clearHistory:answer\.clearHistory\}\)/);
-  assert.match(handler,/action\('remove-contact',\{destination:target\.id,confirm:'REMOVE',clearHistory:answer\.clearHistory\}\)/);
+  assert.match(handler,/removeConversation\(target,\(\)=>\{if\(channelSettingsTarget!==target\)return false;/,'a removal confirmed after the dialog moved on is dropped');
   assert.match(source,/if\(Number\.isInteger\(ch\.slot\)\)channelSlots\.set\(ch\.id,ch\.slot\)/);
 });
 
@@ -37,7 +39,8 @@ test('a channel slot keeps its buttons together in one action group',()=>{
 test('track settings can delete a conversation\'s message history after a confirmation',()=>{
   assert.match(html,/<button id="channelSettingsClearHistory" type="button" hidden>Delete message history…<\/button>/);
   assert.match(source,/\$\('channelSettingsClearHistory'\)\.hidden=!conversationMessageCount\(kind,id\);/);
-  const handler=source.slice(source.indexOf("$('channelSettingsClearHistory').onclick"),source.indexOf("$('channelSettingsDelete').onclick"));
-  assert.match(handler,/if\(!await confirmRemoval\(\{[^]*action:'Delete history'\}\)\)return;/);
-  assert.match(handler,/action\('clear-history',\{destination:target\.id,confirm:'CLEAR'\}\)/);
+  const helper=source.slice(source.indexOf('async function deleteConversationHistory('),source.indexOf('function conversationOnRadio('));
+  assert.match(helper,/if\(!await confirmRemoval\(\{[^]*action:'Delete history'\}\)\)return false;/);
+  assert.match(helper,/action\('clear-history',\{destination:target\.id,confirm:'CLEAR'\}\)/);
+  assert.match(source,/\$\('channelSettingsClearHistory'\)\.onclick=async\(\)=>\{[^]*?deleteConversationHistory\(target\)/);
 });

@@ -92,7 +92,7 @@ test('high contrast is flat, bordered, and overrides the hide-outlines preferenc
   const H='html\\[data-color-scheme\\^="contrast-"\\]';
   assert.match(html,new RegExp(`${H}\\[data-button-outlines="off"\\] button:not\\(\\.clip\\)\\{border-color:var\\(--theme-border\\)!important`));
   assert.match(html,new RegExp(`${H}\\[data-message-outlines="off"\\][^{]*\\{border-color:var\\(--theme-ink\\)!important`));
-  assert.match(html,new RegExp(`${H} :is\\(button,input,select\\):focus-visible\\{outline:3px solid var\\(--scene-accent\\)!important`));
+  assert.match(html,new RegExp(`${H} :is\\(button,input,select\\):focus-visible,${H} :is\\(button,textarea\\.draft-input,select\\):focus-visible\\{outline:3px solid var\\(--scene-accent\\)!important`));
   assert.match(html,new RegExp(`${H} #board\\.has-playhead \\.lane::after\\{width:4px`));
 });
 test('prefers-contrast selects the high-contrast scheme only when nothing was chosen',()=>{

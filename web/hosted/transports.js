@@ -1,7 +1,7 @@
 "use strict";
 // Hosted mode: reach the visitor's own radio from the page. USB uses Web Serial and Bluetooth
-// uses Web Bluetooth (Nordic UART service), the same transports as src/link/serial.rs and
-// src/link/ble_*.rs. Both are Chromium-only and need HTTPS (or localhost); opening a radio the
+// uses Web Bluetooth (Nordic UART service), the same transports the installed Farscape opens
+// natively. Both are Chromium-only and need HTTPS (or localhost); opening a radio the
 // site has not used before needs a click, for the browser's picker.
 //
 // A link moves bytes only: set onData(bytes) and onClose(error or null), then write(bytes).

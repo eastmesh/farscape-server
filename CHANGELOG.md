@@ -6,6 +6,19 @@ section) and leave older lines as they are.
 Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a version was released. Each change is one
 `- ` line.
 
+## 2026-12-11
+
+- The interface now matches Farscape on EastMesh main (eastmesh/farscape, up to 11 December). Chat gains a side panel on computers and tablets (recent chats, groups, channels, DMs, rooms and repeaters, with search, a filter, mute and mark all as read), a full-screen chat list on phones, a centred column, press and hold to enlarge a message and double-tap for its actions, a button to go to the newest message, @mentions, a text size setting, and options to hide the header or the message box.
+- Settings are grouped down the side on wide screens, each with an icon, and the old Display page is split into Appearance, Messages, Timeline, Clocks and Profile, with options in cards.
+- Every colour setting opens Farscape's own colour picker, your own bubbles can have a colour of their own, senders get more distinct colours, and new tracks and groups start with stronger colours. The time ruler can show day and night, and newer features each have a switch in Settings.
+- Repeaters are listed at the bottom of Chat's side panel. Choosing one opens a panel to log in and look after it: status, sensors, owner, clock, neighbours, access list, a setup walkthrough and its console. A repeater password can be remembered in this browser.
+- You can block a companion or a channel sender from a message's actions, a DM's menu in the chat list, or Settings → Contacts. Blocking is kept in this browser, and works with no radio connected.
+- Star a contact as a favourite from its chat, its menu in the chat list, or a repeater's page.
+- Farscape keeps a record of every contact the radio has had. Contacts the radio drops to make room, or that you remove, are listed under Settings → Contacts → Removed from the radio, to add back with their name and type. Repeaters and sensors can be added by key, and contacts can be shared as `<public key:type:name>` codes.
+- Saving a setting on the Radio or Advanced pages now says whether the radio took it: Saved., or why not. Settings → Connection has an activity log of what Farscape and the radio have done since the page was loaded.
+- The radio code is the rewritten one from EastMesh main. A USB radio's boot text, or a stray marker in it, no longer swallows the radio's first replies, and an unexpected answer from the radio no longer leaves messages, logins or settings stuck.
+- Not brought across, as they need a server: Settings → Updates, profiles saved on the server, the e-reader page and the lite chat page for old browsers.
+
 ## 2026-12-08
 
 - Farscape now runs entirely in the browser, as a website anyone can open: each visitor connects their own radio by USB or Bluetooth (Chrome or Edge; Chrome on Android for Bluetooth), and their messages, contacts and settings stay in their browser, with a backup and restore in Settings → Connection. The installed service, with its TCP connections, Bluetooth scanning, updater, server-side profiles, tray app and e-reader pages, has been removed from this repository; it continues in eastmesh/farscape. `scripts/install-hosted.sh` sets the site up on a Debian or Ubuntu server behind a reverse proxy.

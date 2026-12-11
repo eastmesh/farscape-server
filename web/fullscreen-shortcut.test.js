@@ -23,3 +23,8 @@ test('Escape is tried after timeline shortcuts and never from a text box',()=>{
   assert.ok(handler.indexOf('handleTimelineShortcut(e)')<handler.indexOf('exitFullscreenFromKeyboard()'));
   assert.match(html,/Press Escape to leave it\./);
 });
+test('the fullscreen key works in Chat too, as the header key does',()=>{
+  const source=fs.readFileSync(__dirname+'/button-shortcuts.js','utf8');
+  const handler=source.slice(source.indexOf('window.handleChatShortcut='),source.indexOf('window.handleReaderShortcut='));
+  assert.match(handler,/\['id:collapseHeader','id:fullscreenToggle'\]/);
+});

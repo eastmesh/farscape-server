@@ -11,8 +11,8 @@
 pub mod app;
 pub mod clock;
 pub mod files;
-pub mod link;
-pub mod proto;
+pub mod radio;
+pub mod repeater;
 pub mod service;
 pub mod store;
 pub mod util;

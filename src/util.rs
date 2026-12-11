@@ -349,17 +349,6 @@ pub fn fmt_time(t: u64) -> String {
     }
 }
 
-pub fn duration(secs: u32) -> String {
-    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
-    if d > 0 {
-        format!("{d}d {h}h {m}m")
-    } else if h > 0 {
-        format!("{h}h {m}m")
-    } else {
-        format!("{m}m {s}s")
-    }
-}
-
 // ---------------------------------------------------------------- data directory
 
 /// Where history, caches and settings live. In the browser this is only a name: `files` keeps

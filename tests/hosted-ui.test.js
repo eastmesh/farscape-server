@@ -104,7 +104,7 @@ for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }]) {
       await openSettings(page, mode.touch);
       assert.deepEqual(await page.$$eval('#transport option', os => os.map(o => o.value)), ['serial', 'ble']);
       assert.ok(await page.isVisible('#hostedData'), 'backup section shown');
-      await page.click('[data-settings-tab="display"]');
+      await page.click('[data-settings-tab="profile"]');
       assert.ok(await page.isVisible('#profileExport') && await page.isVisible('#profileImport'), 'profile export and import shown');
       await page.click('[data-settings-tab="connection"]');
 
