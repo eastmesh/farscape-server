@@ -81,7 +81,8 @@ test('preserves the existing timeline controls and track header layout', () => {
   assert.match(html, /title="Collapse header" aria-label="Collapse header"/);
   assert.match(html, /title="Collapse toolbar" aria-label="Collapse toolbar"/);
   assert.match(html, /value="modern"/);
-  assert.match(html, /value="standard-light"/);
+  assert.match(html, /value="standard"/);
+  assert.match(source, /'standard-light'/);
   assert.match(source, /localStorage\.getItem\('themeChoice'\)/);
   assert.match(source, /'modern-light':\['modern','standard-light'\]/);
   assert.match(html, /id="shortcutReference"/);

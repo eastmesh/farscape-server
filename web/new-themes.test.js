@@ -18,7 +18,8 @@ const lum=hex=>{const [r,g,b]=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).
 const ratio=(a,b)=>{const [hi,lo]=[lum(a),lum(b)].sort((x,y)=>y-x);return (hi+.05)/(lo+.05);};
 
 test('new styles and schemes are selectable and persist through stored settings',()=>{
-  for(const id of [...NEW_STYLES,...NEW_SCHEMES]) assert.match(html,new RegExp(`<option value="${id}">`),id);
+  for(const id of [...NEW_STYLES,...FAMILIES]) assert.match(html,new RegExp(`<option value="${id}">`),id);
+  for(const id of NEW_SCHEMES) assert.ok(app.includes(`'${id}'`),id);
   const {storedAppearance}=runInNewContext(app.slice(app.indexOf('const appearanceThemes='),app.indexOf('function applyAppearance'))+'\n({storedAppearance})',{});
   for(const theme of NEW_STYLES) for(const scheme of NEW_SCHEMES) {
     assert.deepEqual({...storedAppearance(theme,scheme,null)},{theme,scheme},`${theme}/${scheme}`);

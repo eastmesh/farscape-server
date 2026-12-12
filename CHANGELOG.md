@@ -6,6 +6,14 @@ section) and leave older lines as they are.
 Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a version was released. Each change is one
 `- ` line.
 
+## 2026-12-12
+
+- On the timeline, R replies to the selected message (change it in Settings → Shortcuts).
+- With channel labels set to Emoji and name, a track taller than one line shows its name under the emoji when there is room.
+- Channel emojis are sized to fit inside their track: large emoji sizes no longer push a short track's buttons out of view, and Auto keeps a pixel spare so an emoji's edges aren't cut off.
+- A sun and moon button in the header switches the colour scheme between light and dark. Settings → Appearance → Color scheme now lists each scheme once.
+- Settings → Messages → Notifications can show a browser notification for direct messages and mentions, or for every new message, while Farscape is open in a tab. They need the site served over HTTPS; on Android, Chrome shows them through the site's service worker.
+
 ## 2026-12-11
 
 - The interface now matches Farscape on EastMesh main (eastmesh/farscape, up to 11 December). Chat gains a side panel on computers and tablets (recent chats, groups, channels, DMs, rooms and repeaters, with search, a filter, mute and mark all as read), a full-screen chat list on phones, a centred column, press and hold to enlarge a message and double-tap for its actions, a button to go to the newest message, @mentions, a text size setting, and options to hide the header or the message box.

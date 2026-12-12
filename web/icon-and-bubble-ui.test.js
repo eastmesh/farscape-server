@@ -5,6 +5,6 @@ test('single-click selects the message rather than opening the reader',()=>{asse
 test('floating and reply text bubbles have no send or close buttons',()=>{assert.doesNotMatch(html,/id="timelineComposeSend"|id="timelineComposeClose"/);assert.doesNotMatch(app,/id='messageReplySend'/);assert.match(keys,/handleComposerShortcut/);assert.match(html,/id="timelineComposeInput"[^>]*enterkeyhint="send"/i);});
 test('the header has the Chat and Timeline views and search, and no e-reader page',()=>{
   const nav=html.slice(html.indexOf('<nav aria-label="View"'),html.indexOf('</nav>',html.indexOf('<nav aria-label="View"')));
-  assert.deepEqual([...nav.matchAll(/<button id="(\w+)"/g)].map(m=>m[1]),['chatTab','timelineTab','globalSearchButton']);
+  assert.deepEqual([...nav.matchAll(/<button id="(\w+)"/g)].map(m=>m[1]),['chatTab','timelineTab','globalSearchButton','colorModeToggle']);
   assert.doesNotMatch(html+app,/kindleTab|\/eink/);
 });

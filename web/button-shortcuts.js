@@ -5,7 +5,7 @@
     'context:previous':'J','id:previousMessage':'ArrowLeft',
     'id:playToggle':'K','alternate:playToggle':'Space',
     'context:next':'L','id:nextMessage':'ArrowRight',
-    'op:earlier':'Home','op:reset':'End','id:liveToggle':'T','id:followToggle':'F','id:fullscreenToggle':'E','id:collapseToolbar':'W','id:collapseHeader':'Q',
+    'context:reply':'R','op:earlier':'Home','op:reset':'End','id:liveToggle':'T','id:followToggle':'F','id:fullscreenToggle':'E','id:collapseToolbar':'W','id:collapseHeader':'Q',
     'context:zoomIn':'+','alternate:zoomIn':'=','context:zoomOut':'-','alternate:zoomOut':'_',
     'reader:previous':'ArrowLeft','reader:next':'ArrowRight','reader:close':'Escape',
     'track:up':'Alt+ArrowUp','track:down':'Alt+ArrowDown',
@@ -61,7 +61,7 @@
   }
   const labels={
     'context:previous':'Previous message / slower playback','context:next':'Next message / faster playback',
-    'alternate:playToggle':'Play or pause (alternate)','context:zoomIn':'Zoom in','alternate:zoomIn':'Zoom in (alternate)',
+    'context:reply':'Reply to the selected message','alternate:playToggle':'Play or pause (alternate)','context:zoomIn':'Zoom in','alternate:zoomIn':'Zoom in (alternate)',
     'context:zoomOut':'Zoom out','alternate:zoomOut':'Zoom out (alternate)',
     'reader:previous':'Enlarged message: previous','reader:next':'Enlarged message: next','reader:close':'Enlarged message: close',
     'track:up':'Focused track: move up','track:down':'Focused track: move down',
@@ -70,7 +70,7 @@
     'compose:send':'Floating composer: send','compose:close':'Floating composer: close','reply:send':'Reply bubble: send','global:search':'Search messages'
   };
   const linked={
-    'context:previous':'previousMessage','context:next':'nextMessage','alternate:playToggle':'playToggle',
+    'context:previous':'previousMessage','context:next':'nextMessage','context:reply':null,'alternate:playToggle':'playToggle',
     'context:zoomIn':null,'alternate:zoomIn':null,'context:zoomOut':null,'alternate:zoomOut':null,
     'reader:previous':'messageZoomPrevious','reader:next':'messageZoomNext','reader:close':null,
     'track:up':null,'track:down':null,'height:allTaller':null,'height:allShorter':null,'height:selectedTaller':null,'height:selectedShorter':null,'compose:send':null,'compose:close':null,'reply:send':null,'global:search':'globalSearchButton'
@@ -161,6 +161,7 @@
     const key=action.key;
     if(key==='context:previous')playbackRunning?adjustPlaybackSpeed(-1):seekPlayback(-1);
     else if(key==='context:next')playbackRunning?adjustPlaybackSpeed(1):seekPlayback(1);
+    else if(key==='context:reply'){if(!replyToSelectedMessage())return false;}
     else if(key==='id:playToggle'||key==='alternate:playToggle')togglePlayback();
     else if(key==='id:previousMessage')seekPlayback(-1);
     else if(key==='id:nextMessage')seekPlayback(1);

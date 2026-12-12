@@ -5,7 +5,7 @@ const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
 const app=readFileSync(new URL('./app.js',import.meta.url),'utf8');
 for(const scheme of ['standard-light','aurora-light','field-light','amber-light']) {
  test(`${scheme} is available independently of the studio structure`,()=>{
-  assert.match(html,new RegExp(`<option value="${scheme}">`));
+  assert.match(html,new RegExp(`<option value="${scheme.replace(/-light$/,'')}">`));
   assert.match(app,new RegExp(`'${scheme}'`));
  });
 }

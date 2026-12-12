@@ -9,7 +9,7 @@ test('new theme surfaces preserve special playback state colors and light-theme 
 });
 for(const scheme of ['aurora-dark','aurora-light','field-dark','field-light','amber-dark','amber-light']) {
  test(`${scheme} color scheme is selectable and restorable`,()=>{
-  assert.match(html,new RegExp(`<option value="${scheme}">`));
+  assert.match(html,new RegExp(`<option value="${scheme.replace(/-(?:dark|light)$/,'')}">`));
   assert.ok(app.includes(`'${scheme}'`));
   assert.ok(html.includes(`html[data-color-scheme="${scheme}"]`));
  });

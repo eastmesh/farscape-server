@@ -4,13 +4,15 @@ function createDetector(){
  let session,seen=new Map(),present=new Set(),gaps=new Set(),initialized=false;
  return {reset(){session=undefined;seen=new Map();present=new Set();gaps=new Set();initialized=false;},update(identity,channels){
   if(!initialized||identity!==session){session=identity;seen=new Map();present=new Set();gaps=new Set();initialized=true;}
-  const next=new Set(),result=[];
+  const next=new Set(),result=[],arrivals=new Map();
   for(const c of channels){
    if(next.has(c.id))continue;next.add(c.id);
    if(!present.has(c.id)||gaps.has(c.id)){if(c.messages.length||!present.has(c.id)){seen.set(c.id,new Set(c.messages.map(m=>m[4]).filter(id=>id!=null)));if(c.messages.length)gaps.delete(c.id);}continue;}
    const ids=seen.get(c.id);if(!c.messages.length&&ids.size){gaps.add(c.id);continue;}
-   let notify=false;for(const m of c.messages){if(m[4]!=null&&!ids.has(m[4])&&m[7]===false)notify=true;if(m[4]!=null)ids.add(m[4]);}if(notify)result.push(c.id);
+   const fresh=[];for(const m of c.messages){if(m[4]!=null&&!ids.has(m[4])&&m[7]===false)fresh.push(m);if(m[4]!=null)ids.add(m[4]);}if(fresh.length){result.push(c.id);arrivals.set(c.id,fresh);}
   }
+  // The new incoming messages of each conversation, for notifications; not enumerable, so the result is still a plain list of ids.
+  Object.defineProperty(result,'messages',{value:arrivals});
   present=next;return result;
  }};
 }

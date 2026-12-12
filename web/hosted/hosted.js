@@ -331,6 +331,21 @@
     if('serviceWorker' in navigator && location.protocol==='https:') navigator.serviceWorker.register(new URL('../sw.js',here).href).catch(()=>{});
   }
 
+  // Chrome on Android shows no notification a page creates itself, only ones shown through a service worker; this
+  // site has one on HTTPS (registered in boot), so notifications.js's show() falls back to it there. Clicking one
+  // brings Farscape forward (sw.js).
+  const notifications=window.MessageNotifications;
+  if(notifications && 'serviceWorker' in navigator){
+    const pageShow=notifications.show;
+    notifications.show=(env,options)=>{
+      if(pageShow(env,options)) return true;
+      const sw=navigator.serviceWorker;
+      if(!sw.controller) return false;
+      sw.getRegistration().then(reg=>reg&&reg.showNotification(options.title,{body:options.body,tag:options.tag,icon:options.icon,renotify:!!options.tag})).catch(()=>{});
+      return true;
+    };
+  }
+
   setUpPage();
   const ready=boot().catch(e=>{
     blocked='Farscape could not start in this browser: '+(e&&e.message||e);

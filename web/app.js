@@ -484,6 +484,25 @@ function applyAppearance(theme=themeStyle,scheme=colorScheme) {
   document.documentElement.dataset.colorScheme=scheme;
 }
 applyAppearance();
+// Every colour scheme comes as a dark and a light version (…-dark, …-light; custom ones too). Settings picks the
+// scheme and the header's sun/moon button its version; the full id is what is saved and applied.
+const schemeFamily=id=>String(id||'').replace(/-(?:dark|light)$/,'');
+const schemeMode=id=>/-light$/.test(id||'')?'light':'dark';
+const knownSchemes=new Set(colorSchemes);
+// `family` in `mode`, or in its other version when it only has that one.
+function schemeVersion(family,mode){
+  const want=`${family}-${mode}`,other=`${family}-${mode==='light'?'dark':'light'}`;
+  return knownSchemes.has(want)||!knownSchemes.has(other)?want:other;
+}
+function syncColorSchemeControls(){
+  const select=$('colorScheme');if(select)select.value=schemeFamily(colorScheme);
+  const toggle=$('colorModeToggle');if(!toggle)return;
+  const light=schemeMode(colorScheme)==='light',pair=knownSchemes.has(`${schemeFamily(colorScheme)}-${light?'dark':'light'}`);
+  toggle.setAttribute('aria-pressed',String(light));toggle.disabled=!pair;
+  toggle.title=pair?`Switch to ${light?'dark':'light'} mode`:`This colour scheme only has a ${light?'light':'dark'} version`;
+}
+function setColorScheme(id){colorScheme=id;applyAppearance();syncColorSchemeControls();try{localStorage.setItem('colorScheme',id);}catch{}}
+function toggleColorMode(){setColorScheme(schemeVersion(schemeFamily(colorScheme),schemeMode(colorScheme)==='light'?'dark':'light'));}
 let timeFormat='24';
 try { if(localStorage.getItem('timeFormat')==='12') timeFormat='12'; } catch {}
 let clockLayout='seconds';
@@ -1826,7 +1845,7 @@ function fillTrackGroupLabel(toggle,group,collapsed) {
   if(!emoji){toggle.append(element('span',group.name,'track-group-name'));return;}
   toggle.classList?.add('has-track-emoji');
   toggle.append(trackEmojiMark(emoji));
-  if(channelLabelMode==='emoji-name')toggle.append(element('span',group.name,'track-group-name'));
+  if(channelLabelMode==='emoji-name'){toggle.classList?.add('emoji-with-name');toggle.append(element('span',group.name,'track-group-name'));}
 }
 function channelTrackLabel(kind,id,name) {
   const emoji=channelTrackEmoji(kind,id);
@@ -1879,7 +1898,7 @@ function fillChannelTrackLabel(title,kind,id,name) {
   title.classList?.add('has-track-emoji');
   title.replaceChildren(mark);
   // The name has its own box so the label can centre the emoji with flex layout and still cut a long name short.
-  if(channelLabelMode==='emoji-name')title.append(element('span',name,'track-name'));
+  if(channelLabelMode==='emoji-name'){title.classList?.add('emoji-with-name');title.append(element('span',name,'track-name'));}
 }
 // How far (in em) to move an emoji so its drawn shape, not its line box, is centred. Emoji fonts place their glyphs
 // differently (Apple Color Emoji sits high in its box), so each one is measured once with canvas text metrics. A
@@ -1917,6 +1936,16 @@ function measureEmojiAt100px(emoji){
   if(top<0)return {};
   return {fontBoundingBoxAscent:font.fontBoundingBoxAscent,fontBoundingBoxDescent:font.fontBoundingBoxDescent,actualBoundingBoxAscent:baseline-top,actualBoundingBoxDescent:bottom+1-baseline};
 }
+// How tall the emoji is drawn, in em: some emoji fonts draw past the box their metrics give, and a header that
+// clips would cut those off, so Auto size fits whichever is taller. 0 when it cannot be measured.
+const emojiInkHeights=new Map();
+function emojiInkHeight(emoji,measure=measureEmojiAt100px){
+  if(emojiInkHeights.has(emoji))return emojiInkHeights.get(emoji);
+  let height=0;
+  try{const m=measure(emoji),ink=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;if(Number.isFinite(ink)&&ink>0&&ink<300)height=ink/100;}catch{}
+  emojiInkHeights.set(emoji,height);
+  return height;
+}
 function trackEmojiMark(emoji){
   const mark=element('span',emoji,'track-emoji'),shift=emojiInkShift(emoji,measureEmojiAt100px);
   if(shift)mark.style?.setProperty('--emoji-ink-shift',`${shift}em`);
@@ -1925,40 +1954,58 @@ function trackEmojiMark(emoji){
 // Auto emoji size: each track emoji fills the height its header leaves free (all of a one-line
 // track's label; the space above the track buttons on taller tracks), then shrinks if it would be
 // wider than the label. In emoji-and-name mode up to half the label width stays for the name.
+// On a track taller than one line, emoji-and-name labels put the name under the emoji when there is
+// room for it there (an emoji at least as tall as the name above it); the emoji then fits what is left.
 function fitAutoTrackEmojis(trackRows) {
-  const auto=channelEmojiSize==='auto';
-  if(!auto&&CHANNEL_EMOJI_SIZES[channelEmojiSize]<=1)return;
+  const auto=channelEmojiSize==='auto',grown=auto||CHANNEL_EMOJI_SIZES[channelEmojiSize]>1,stacking=channelLabelMode==='emoji-name';
+  if(!grown&&!stacking)return;
   const px=value=>parseFloat(value)||0;
   for(const {lane} of trackRows) {
     const header=lane.previousElementSibling,label=header?.querySelector('.name'),mark=label?.querySelector('.track-emoji');
     if(!mark)continue;
-    mark.style.fontSize='';
+    mark.style.fontSize='';label.classList.remove('stacked-track-label');
     const headerStyle=getComputedStyle(header),labelStyle=getComputedStyle(label);
     const compact=header.parentElement.classList.contains('compact-track-row');
     const labelChrome=px(labelStyle.paddingTop)+px(labelStyle.paddingBottom)+px(labelStyle.borderTopWidth)+px(labelStyle.borderBottomWidth);
+    // A label taller than its track makes the header taller than its row, which then cuts the header off: measure
+    // against the row instead.
+    const headerLimit=Math.min(header.clientHeight,header.parentElement.clientHeight||header.clientHeight);
     let height;
     if(compact) height=label.getBoundingClientRect().height-labelChrome;
     else {
       const others=[...header.children].filter(child=>child!==label && !child.hidden && !['absolute','fixed'].includes(getComputedStyle(child).position) && child.getBoundingClientRect().height>0);
       const othersHeight=others.reduce((sum,child)=>{const cs=getComputedStyle(child);return sum+child.getBoundingClientRect().height+px(cs.marginTop)+px(cs.marginBottom);},0);
-      height=header.clientHeight-px(headerStyle.paddingTop)-px(headerStyle.paddingBottom)-othersHeight-px(headerStyle.rowGap)*others.length-labelChrome;
+      height=headerLimit-px(headerStyle.paddingTop)-px(headerStyle.paddingBottom)-othersHeight-px(headerStyle.rowGap)*others.length-labelChrome;
     }
-    // Space taken before the emoji: a DM/room icon, or a group's chevron and the gap after it.
-    const icon=label.querySelector('.track-type-icon,.track-group-chevron'),iconWidth=icon?icon.getBoundingClientRect().width+px(getComputedStyle(icon).marginLeft)+px(getComputedStyle(icon).marginRight)+(icon.nextSibling?px(labelStyle.columnGap):0):0;
+    let stacked=false;
+    const name=mark.nextElementSibling;
+    if(stacking && !compact && name && label.classList.contains('emoji-with-name')) {
+      label.classList.add('stacked-track-label');
+      const nameHeight=name.getBoundingClientRect().height,below=nameHeight+px(getComputedStyle(label).rowGap);
+      if(height-below>=nameHeight){stacked=true;height-=below;}
+      else label.classList.remove('stacked-track-label');
+    }
+    if(!grown&&!stacked)continue;
+    // Space taken before the emoji: a DM/room icon, or a group's chevron and the gap after it (a stacked group's
+    // chevron sits in the label's padding instead).
+    const icon=label.querySelector('.track-type-icon,.track-group-chevron'),iconStyle=icon&&getComputedStyle(icon);
+    const iconWidth=icon&&iconStyle.position!=='absolute'?icon.getBoundingClientRect().width+px(iconStyle.marginLeft)+px(iconStyle.marginRight)+(icon.nextSibling?px(labelStyle.columnGap):0):0;
     const contentWidth=label.clientWidth-px(labelStyle.paddingLeft)-px(labelStyle.paddingRight)-iconWidth;
     let nameWidth=0;
-    if(mark.nextSibling) {const range=document.createRange();range.setStartAfter(mark);range.setEndAfter(label.lastChild);nameWidth=range.getBoundingClientRect().width;}
+    if(mark.nextSibling && !stacked) {const range=document.createRange();range.setStartAfter(mark);range.setEndAfter(label.lastChild);nameWidth=range.getBoundingClientRect().width;}
     const width=contentWidth-Math.min(nameWidth,contentWidth/2);
     if(!(height>0 && width>0))continue;
     // A chosen size stays as it is where it fits, and shrinks to fit a track too short or narrow for it.
     if(!auto){const natural=mark.getBoundingClientRect();if(natural.height<=height && natural.width<=width)continue;height=Math.min(height,parseFloat(getComputedStyle(mark).fontSize)||height);}
+    // One pixel is kept spare so rounding at fractional display scales never trims the edge of the emoji.
+    height=Math.max(1,height-1);
     mark.style.fontSize=`${height}px`;
-    const box=mark.getBoundingClientRect();
-    let size=Math.max(8,Math.floor(height*Math.min(1,width/box.width,height/box.height)));
+    const box=mark.getBoundingClientRect(),drawn=Math.max(box.height,emojiInkHeight(mark.textContent)*height);
+    let size=Math.max(8,Math.floor(height*Math.min(1,width/box.width,height/drawn)));
     mark.style.fontSize=`${size}px`;
     // The label's line box can be a little taller than the emoji; trim any remaining overflow.
     for(let tries=0;tries<4;tries++) {
-      const over=Math.max(compact?label.scrollHeight-label.clientHeight:header.scrollHeight-header.clientHeight,mark.getBoundingClientRect().width-width);
+      const over=Math.max(compact?label.scrollHeight-label.clientHeight:header.scrollHeight-headerLimit,mark.getBoundingClientRect().width-width);
       if(over<=0 || size<=8)break;
       size=Math.max(8,size-Math.ceil(over));mark.style.fontSize=`${size}px`;
     }
@@ -1967,7 +2014,7 @@ function fitAutoTrackEmojis(trackRows) {
 // Refit after layout changes that do not redraw the timeline (window resizes) and once late
 // emoji or label fonts arrive: measuring with a fallback font leaves the emoji the wrong size.
 function refitAutoTrackEmojis() {
-  if(CHANNEL_EMOJI_SIZES[channelEmojiSize]<=1&&channelEmojiSize!=='auto' || mode!=='timeline')return;
+  if(CHANNEL_EMOJI_SIZES[channelEmojiSize]<=1&&channelEmojiSize!=='auto'&&channelLabelMode!=='emoji-name' || mode!=='timeline')return;
   const board=$('board');if(!board)return;
   fitAutoTrackEmojis([...board.querySelectorAll('.row[data-track-key] > .lane,.row[data-track-group-row] > .track-group-bar')].map(lane=>({lane})));
 }
@@ -3814,13 +3861,27 @@ function resizeMessageBubble(input){
 // Reply uses the normal floating composer, placed where the actions bubble was, with the reply mention filled in.
 messageActionReply.onclick=()=>{
   if(!actionBubbleMessage)return;
-  const message=actionBubbleMessage,rect=$('messageActionsBubble').getBoundingClientRect();
+  replyToMessage(actionBubbleMessage,$('messageActionsBubble').getBoundingClientRect());
+};
+function replyToMessage(message,rect){
   const initial=readerReplyDraft('','',message[2],trackKind(message[0]),message[7]===true||message[2]==='You');
   closeMessageActionsBubble();
   if($('messageZoomDialog').open){zoomMessage=message;openMessageZoomReply();return;}
   if(mode==='chat'){replyInChat(message);return;}
   openTimelineComposer(message[0],{clientX:rect.left-8,clientY:rect.top-8},{text:initial.text,autoPrefix:initial.autoPrefix,draftKey:messageKey(message),message});
-};
+}
+// The timeline's reply shortcut (R by default): the reply composer opens by the selected message's bubble, or mid-board
+// when that bubble is scrolled out of view. False when no message is selected, so the key does nothing.
+function replyToSelectedMessage(){
+  if(mode!=='timeline' || !selected)return false;
+  const clip=[...$('board').querySelectorAll('.clip')].find(b=>b.messages?.includes(selected));
+  let rect=clip?.getBoundingClientRect();
+  if(!rect || rect.bottom<0 || rect.top>window.innerHeight || rect.right<0 || rect.left>window.innerWidth){
+    const board=$('board').getBoundingClientRect();rect={left:board.left+board.width/2-150,top:Math.max(16,board.top+board.height/3)};
+  }
+  replyToMessage(selected,{left:rect.left+8,top:rect.top+8});
+  return true;
+}
 function styleTimelineComposer(destination,bubble) { styleAsOutgoingMessage(destination,bubble,[...outgoingLook,'width']); }
 // Copy the look of a message we send to `destination` (a hidden sample clip in its lane), so what we type matches what appears after sending.
 function styleAsOutgoingMessage(destination,bubble,properties) {
@@ -4452,6 +4513,7 @@ async function refresh() {
     } else syncComposer();
     const arrived=processChannelNotifications(state);
     if(arrived?.length)glowForArrivals(arrived,state);
+    if(arrived?.length)notifyArrivals(arrived);
   } catch(err) { channelAudioDetector.reset();radioReady=false; syncComposer(); setConnectionIndicator(err.message,false); $('connectionDetail').textContent=err.message; renderConnectionNow(null); }
   finally { refreshing=false; }
 }
@@ -5328,29 +5390,37 @@ window.addEventListener('storage',event=>{
   if(trackGroupSettingsId && !trackGroupById(trackGroupSettingsId))$('trackGroupSettingsDialog').close();
 });
 $('themeStyle').value=themeStyle;
-$('colorScheme').value=colorScheme;
+syncColorSchemeControls();
 $('themeStyle').onchange=()=>{themeStyle=$('themeStyle').value;applyAppearance();try{localStorage.setItem('themeStyle',themeStyle);}catch{}};
-$('colorScheme').onchange=()=>{colorScheme=$('colorScheme').value;applyAppearance();try{localStorage.setItem('colorScheme',colorScheme);}catch{}};
+$('colorScheme').onchange=()=>setColorScheme(schemeVersion($('colorScheme').value,schemeMode(colorScheme)));
+$('colorModeToggle').onclick=toggleColorMode;
 fetch('custom-themes.json',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(custom=>{
   if(!custom||typeof custom!=='object'||Array.isArray(custom)||
      (custom.styles!==undefined&&!Array.isArray(custom.styles))||
      (custom.schemes!==undefined&&!Array.isArray(custom.schemes))) throw new Error('Invalid custom themes manifest');
-  const addCustom=(select,list,current,fallback,reset)=>{
-    const ids=[],group=document.createElement('optgroup');group.label='Custom';
+  // Custom colour schemes are listed once per scheme (valueOf gives its family), like the built-in ones.
+  const addCustom=(select,list,current,fallback,reset,valueOf=id=>id)=>{
+    const ids=[],values=new Set(),group=document.createElement('optgroup');group.label='Custom';
     for(const item of Array.isArray(list)?list:[]) {
       if(!customAppearance(item?.id)) continue;
-      const option=document.createElement('option');option.value=item.id;option.textContent=String(item.label||item.id);group.append(option);ids.push(item.id);
+      ids.push(item.id);
+      const value=valueOf(item.id);if(values.has(value)) continue;values.add(value);
+      const label=String(item.label||item.id),plain=value===item.id?label:label.replace(/\s*[·(–-]?\s*(?:dark|light)\)?\s*$/i,'')||value;
+      const option=document.createElement('option');option.value=value;option.textContent=plain;group.append(option);
     }
     if(ids.length) select.append(group);
-    if(customAppearance(current)) { if(ids.includes(current)) select.value=current; else { reset(fallback); select.value=fallback; } }
+    if(customAppearance(current)) { if(ids.includes(current)) select.value=valueOf(current); else { reset(fallback); select.value=valueOf(fallback); } }
+    return ids;
   };
   addCustom($('themeStyle'),custom.styles,themeStyle,'modern',value=>{themeStyle=value;applyAppearance();try{localStorage.setItem('themeStyle',value);}catch{}});
-  addCustom($('colorScheme'),custom.schemes,colorScheme,'standard-dark',value=>{colorScheme=value;applyAppearance();try{localStorage.setItem('colorScheme',value);}catch{}});
+  for(const item of Array.isArray(custom.schemes)?custom.schemes:[]) if(customAppearance(item?.id)) knownSchemes.add(item.id);
+  addCustom($('colorScheme'),custom.schemes,colorScheme,'standard-dark',setColorScheme,schemeFamily);
+  syncColorSchemeControls();
 }).catch(()=>{
   // A failed manifest cannot tell us whether saved custom IDs are invalid.
   // Use built-in defaults for this session, but leave the saved choices intact.
   if(customAppearance(themeStyle)) {themeStyle='modern';$('themeStyle').value=themeStyle;}
-  if(customAppearance(colorScheme)) {colorScheme='standard-dark';$('colorScheme').value=colorScheme;}
+  if(customAppearance(colorScheme)) {colorScheme='standard-dark';syncColorSchemeControls();}
   applyAppearance();
 });
 let vividTimeline=false;
@@ -5479,6 +5549,8 @@ const PROFILE_KEYS=[...TRACK_LAYOUT_KEYS,TRACK_HEIGHT_STORAGE,'themeStyle','colo
   'showBottomComposer','tooltipsEnabled','messageGestures','trackClickAction','zoomArrowsEnabled','messageStacking','channelEmojiFamily',
   'farscape.favorite-emoji.v1','farscape.button-shortcuts.v1',SENDER_COLOR_STORAGE,OWN_BUBBLE_COLOR_STORAGE,'farscape.recent-colors.v1',
   CHAT_SIDE_HIDDEN_STORAGE,CHAT_SIDE_SORT_STORAGE,'chatBubbleColors','chatTrackBackground','chatArrivalAnimation','chatSideGlow','chatCentredBubbles','chatShowComposer','farscape.chat-muted.v1',CHAT_COMPOSER_LIFT_STORAGE,'chatTextSize'];
+// Notification choices travel with profiles; the browser's permission does not.
+PROFILE_KEYS.push('notificationMode','notifyBackgroundOnly','notifyShowText');
 // Kept by export, import and reset alike: messages are not settings, and the rest are signals or older copies of
 // what the conversation records hold.
 const PROFILE_EXCLUDED_KEYS=['farscape.favorite-messages.v1','farscape.conversation-records.changed.v1','farscape.channel-emojis.v1','farscape.channel-sounds.v1','farscape.channel-sound-modes.v1'];
@@ -5660,6 +5732,64 @@ for(const [id,key] of [['largeBubblesOnly','largeBubblesOnly'],['distinctSenderC
   control.checked=feature.get();
   control.onchange=()=>{try{localStorage.setItem(key,control.checked?'on':'off');}catch{}feature.set(control.checked);};
 }
+// Desktop notifications (Settings → Messages → Notifications): one per conversation for the messages that just arrived,
+// replacing that conversation's previous one. Clicking it brings Farscape forward at the latest message.
+const NOTIFY=window.MessageNotifications;
+let notificationMode='off',notifyBackgroundOnly=true,notifyShowText=true;
+try{
+  notificationMode=NOTIFY?NOTIFY.normaliseMode(localStorage.getItem('notificationMode')):'off';
+  notifyBackgroundOnly=localStorage.getItem('notifyBackgroundOnly')!=='off';
+  notifyShowText=localStorage.getItem('notifyShowText')!=='off';
+}catch{}
+function notifyArrivals(arrived){
+  if(!NOTIFY || notificationMode==='off' || !arrived?.messages || NOTIFY.availability(window)!=='granted')return;
+  if(notifyBackgroundOnly && document.visibilityState==='visible' && document.hasFocus())return;
+  const ownName=lastState?.radio?.name||'';
+  for(const key of arrived){
+    const fresh=arrived.messages.get(key)||[],id=fresh[0]?.[0];
+    if(id===undefined || !title(id))continue;
+    const kind=trackKind(id),muted=chatIsMuted(id);
+    const shown=fresh.filter(m=>NOTIFY.wanted(notificationMode,{kind,text:m[3],ownName,muted}));
+    if(!shown.length)continue;
+    const last=shown[shown.length-1];
+    const {title:heading,body}=NOTIFY.content({kind,conversation:title(id),sender:last[2],messages:shown,showText:notifyShowText});
+    NOTIFY.show(window,{title:heading,body,tag:`farscape:${key}`,icon:'/assets/farscape-app-192.png',onclick:()=>openNotifiedMessage(last)});
+  }
+}
+function openNotifiedMessage(message){
+  try{window.focus();}catch{}
+  const current=data.find(m=>m[0]===message[0] && m[4]===message[4])||message;
+  if(mode==='chat')showMessageInChat(current);else showMessageOnTimeline(current);
+}
+function syncNotificationSettings(){
+  const state=NOTIFY?NOTIFY.availability(window):'unsupported',usable=state==='default'||state==='granted';
+  $('notificationMode').value=notificationMode;
+  for(const id of ['notificationMode','notifyBackgroundOnly','notifyShowText'])$(id).disabled=!usable&&state!=='denied';
+  $('notifyBackgroundOnly').checked=notifyBackgroundOnly;$('notifyShowText').checked=notifyShowText;
+  $('notificationTest').disabled=!usable;
+  // While off, only say something when notifications could not be turned on as things stand.
+  $('notificationStatus').textContent=NOTIFY&&(notificationMode!=='off'||!usable||state==='denied')?NOTIFY.statusText(state):'';
+}
+async function ensureNotificationPermission(){
+  if(!NOTIFY)return 'unsupported';
+  const state=NOTIFY.availability(window);
+  return state==='default'?NOTIFY.requestPermission(window):state;
+}
+$('notificationMode').onchange=async()=>{
+  notificationMode=NOTIFY?NOTIFY.normaliseMode($('notificationMode').value):'off';
+  try{localStorage.setItem('notificationMode',notificationMode);}catch{}
+  if(notificationMode!=='off')await ensureNotificationPermission();
+  syncNotificationSettings();
+};
+$('notifyBackgroundOnly').onchange=()=>{notifyBackgroundOnly=$('notifyBackgroundOnly').checked;try{localStorage.setItem('notifyBackgroundOnly',notifyBackgroundOnly?'on':'off');}catch{}};
+$('notifyShowText').onchange=()=>{notifyShowText=$('notifyShowText').checked;try{localStorage.setItem('notifyShowText',notifyShowText?'on':'off');}catch{}};
+$('notificationTest').onclick=async()=>{
+  const state=await ensureNotificationPermission();
+  if(state==='granted' && !NOTIFY.show(window,{title:'Farscape',body:'Notifications are working.',tag:'farscape:test',icon:'/assets/farscape-app-192.png'}))
+    $('notificationStatus').textContent='The browser refused to show it. Some browsers (Android’s, for one) only allow notifications from installed apps.';
+  else syncNotificationSettings();
+};
+syncNotificationSettings();
 $('rulerDayNight').checked=rulerDayNight;
 $('rulerDayNight').onchange=()=>{rulerDayNight=$('rulerDayNight').checked;try{localStorage.setItem('rulerDayNight',rulerDayNight?'on':'off');}catch{}const ruler=$('board').querySelector('.row:first-child .lane');if(ruler)renderRulerTicks(ruler);};
 $('timeFormat').onchange=()=>{ timeFormat=$('timeFormat').value; try{localStorage.setItem('timeFormat',timeFormat);}catch{} updateSystemClock(); if(mode==='chat') chat(); else timeline(); };
