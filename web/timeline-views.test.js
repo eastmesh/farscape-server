@@ -53,5 +53,5 @@ test('the views travel with profiles and the keys reach the page',()=>{
   assert.match(source,/const TRACK_LAYOUT_KEYS=\[TIMELINE_VIEWS_STORAGE,/);
   const shortcuts=fs.readFileSync(__dirname+'/button-shortcuts.js','utf8');
   assert.match(shortcuts,/window\.switchTimelineView\?\.\(Number\(viewNumber\[1\]\)\)/);
-  assert.match(fs.readFileSync(__dirname+'/index.html','utf8'),/<select id="timelineViewSelect"[^>]*>(<option value="\d+">View \d+<\/option>){10}<\/select>/);
+  assert.match(fs.readFileSync(__dirname+'/index.html','utf8'),/<span class="view-picker"><svg class="view-picker-icon"[^>]*>.*?<\/svg><select id="timelineViewSelect"[^>]*>(<option value="(\d+)">\2<\/option>){10}<\/select><\/span>/);
 });

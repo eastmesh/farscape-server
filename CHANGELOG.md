@@ -15,6 +15,7 @@ Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a 
 - In fullscreen, **Escape** closes an open text box or enlarged message without leaving fullscreen (in Chrome, Edge and other Chromium browsers over `https://` or on `localhost`).
 - Each channel can have its own region, so its messages only go to the repeaters that carry that region: set it from the track's palette button or the region button beside a channel's name in Chat. A channel can also use the radio's default region, or no region at all. This needs companion firmware that supports regions.
 - Companions and rooms you write to are now favourites on the radio, so it keeps them when its contact list is full; if the radio drops one anyway, Farscape adds it back. Settings → Contacts → **Keep my conversations on the radio** turns this off.
+- The timeline's **View** box shows a small screen and the view's number (it said View 1 to View 10).
 - Licensing: Farscape is GPL-3.0 only, as LICENSE says, and the third-party notices now say so too and describe the site rather than the old desktop service. No code from meshcore-rust-client remains, so the README no longer calls Farscape based on it, and its old notes (UPSTREAM.md) are gone. The unused desktop fonts (Hack, emoji-icon-font, Noto Emoji) are removed; the site serves only Lora and Ubuntu Light.
 
 ## 2026-12-12
