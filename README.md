@@ -4,7 +4,7 @@ A MeshCore companion-radio client that runs entirely in the browser. Host it onc
 
 Each visitor's browser runs the whole companion service (compiled to WebAssembly), talks to their radio directly, and keeps their messages, contacts and settings to itself. The server only serves static files, so it carries the same light load for 100 visitors as for one.
 
-Based on [sblandford/meshcore-rust-client](https://github.com/sblandford/meshcore-rust-client). Upstream history and the [GPL-3.0-only license](LICENSE) are retained. This is independent software, not an official MeshCore app.
+This is independent software, not an official MeshCore app.
 
 ## Screenshots
 
@@ -145,4 +145,6 @@ node --test tests/hosted-ui.test.js            # The built site in Chromium (nee
 - Visitors trust the site to send them honest code, as with any web app: whoever controls the server, or its HTTPS certificate, could change the page. Host it somewhere you control, and keep it on HTTPS.
 - Anyone using the same browser profile can read the history kept in it. Each visitor can delete it by clearing the site's data.
 
-Upstream client notes are retained in [UPSTREAM.md](UPSTREAM.md).
+## License
+
+Farscape is licensed under the [GNU General Public License v3.0 only](LICENSE). The open-source components and fonts the site ships are listed, with their licences, in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which the built site also serves next to `LICENSE`.

@@ -22,4 +22,4 @@ pub const APP_NAME: &str = "Farscape";
 /// Shown wherever the app is presented, so it is never mistaken for the official app.
 pub const DISCLAIMER: &str = "Independent open-source software, compatible with MeshCore radios. \
 Not affiliated with or endorsed by the MeshCore project.";
-pub const SOURCE_URL: &str = "https://github.com/sblandford/meshcore-rust-client";
+pub const SOURCE_URL: &str = "https://github.com/eastmesh/farscape-server";

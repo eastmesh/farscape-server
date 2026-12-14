@@ -1,5 +1,5 @@
 "use strict";
-// Phase 0 spike: the read-only queries `meshcore-rust-client --probe` runs, over a hosted link.
+// Phase 0 spike: the read-only queries the old native client's `--probe` ran, over a hosted link.
 // Reads device info, identity, battery, channels and contacts. Sends nothing and changes no
 // settings on the radio.
 (function(root){

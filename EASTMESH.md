@@ -2,7 +2,7 @@
 
 Farscape is a MeshCore companion-radio client that runs entirely in the browser. It is hosted as a static website; each visitor connects their own radio to their own browser by USB (Web Serial) or Bluetooth (Web Bluetooth), and their messages and settings stay in that browser.
 
-See [README.md](README.md) for the overview and [INSTALL.md](INSTALL.md) for hosting it. The source is based on [sblandford/meshcore-rust-client](https://github.com/sblandford/meshcore-rust-client), with upstream history and GPL-3.0-only licensing retained.
+See [README.md](README.md) for the overview and [INSTALL.md](INSTALL.md) for hosting it. Farscape is licensed under the GNU General Public License v3.0 only ([LICENSE](LICENSE)).
 
 ```sh
 scripts/build-hosted.sh                     # Build the site into dist/hosted
