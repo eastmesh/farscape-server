@@ -224,6 +224,18 @@ pub fn aes128_ecb_decrypt(key: &[u8; 16], data: &[u8]) -> Vec<u8> {
     data.chunks_exact(16).flat_map(|b| aes128_decrypt_block(&rk, b)).collect()
 }
 
+/// A region name as the radio stores it: without the leading `#` or surrounding space. None if it can't be one (empty,
+/// longer than 30 bytes, or holding a NUL).
+pub fn region_name(name: &str) -> Option<String> {
+    let n = name.trim().trim_start_matches('#').trim();
+    (!n.is_empty() && n.len() <= 30 && !n.contains('\0')).then(|| n.to_string())
+}
+
+/// A region's key, as repeaters work it out from its name: the hashtag key of `#name`.
+pub fn region_key(name: &str) -> [u8; 16] {
+    hashtag_secret(&format!("#{name}"))
+}
+
 /// Secret for a public "#hashtag" channel: first 16 bytes of SHA-256 of the name (including '#').
 pub fn hashtag_secret(name: &str) -> [u8; 16] {
     sha256(name.as_bytes())[..16].try_into().unwrap()

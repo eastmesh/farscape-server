@@ -106,6 +106,7 @@ mod request_code {
     pub const GET_AUTO_ADD: u8 = 59;
     pub const GET_REPEAT_FREQUENCIES: u8 = 60;
     pub const SET_PATH_HASH_MODE: u8 = 61;
+    pub const SET_SEND_SCOPE: u8 = 54;
     pub const SET_FLOOD_SCOPE: u8 = 63;
     pub const GET_FLOOD_SCOPE: u8 = 64;
     pub const RUN_COMMAND: u8 = 66;
@@ -391,6 +392,9 @@ pub enum Request {
     SetTuning { rx_delay: u32, airtime: u32 },
     GetFloodScope,
     SetFloodScope(Option<(String, [u8; 16])>),
+    /// The region the next flood sends go to, until changed. Kept only in the radio's memory, so it can change for
+    /// every message without wearing its flash.
+    SetSendScope(SendScope),
     GetCustomVars,
     SetCustomVar { name: String, value: String },
     GetRepeatFrequencies,
@@ -471,6 +475,9 @@ impl Request {
             Request::GetTuning => vec![c::GET_TUNING],
             Request::SetTuning { rx_delay, airtime } => Writer::new(c::SET_TUNING).u32(*rx_delay).u32(*airtime).done(),
             Request::GetFloodScope => vec![c::GET_FLOOD_SCOPE],
+            Request::SetSendScope(SendScope::Default) => vec![c::SET_SEND_SCOPE, 0],
+            Request::SetSendScope(SendScope::Region(key)) => Writer::new(c::SET_SEND_SCOPE).u8(0).bytes(key).done(),
+            Request::SetSendScope(SendScope::Everywhere) => vec![c::SET_SEND_SCOPE, 1],
             // No name clears the scope.
             Request::SetFloodScope(None) => vec![c::SET_FLOOD_SCOPE],
             Request::SetFloodScope(Some((name, key))) => Writer::new(c::SET_FLOOD_SCOPE).fixed_text(name, 31).bytes(key).done(),
@@ -523,7 +530,7 @@ impl Request {
             Request::SetPin(_) => "BLE PIN",
             Request::GetAutoAdd | Request::SetAutoAdd { .. } => "Contact auto-add settings",
             Request::GetTuning | Request::SetTuning { .. } => "Tuning",
-            Request::GetFloodScope | Request::SetFloodScope(_) => "Region",
+            Request::GetFloodScope | Request::SetFloodScope(_) | Request::SetSendScope(_) => "Region",
             Request::GetCustomVars | Request::SetCustomVar { .. } => "Sensor settings",
             Request::GetRepeatFrequencies => "Repeat frequencies",
             Request::SetPathHashMode(_) => "Path hash size",
@@ -590,6 +597,17 @@ pub enum Reply {
     FloodScope(Option<(String, [u8; 16])>),
     CommandOutput(String),
     Unknown(u8),
+}
+
+/// Where the radio sends flood messages for now (see [`Request::SetSendScope`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendScope {
+    /// The radio's default region, if it has one.
+    Default,
+    /// A region, by its key (see `util::region_key`). Repeaters outside the region don't pass the message on.
+    Region([u8; 16]),
+    /// No region at all, whatever the radio's default (protocol 12 and later).
+    Everywhere,
 }
 
 /// Something the radio reports on its own.
@@ -816,6 +834,10 @@ pub(crate) mod tests {
         assert_eq!(Request::SetRadio { freq_khz: 869525, bw_hz: 250000, sf: 11, cr: 5, repeat: None }.encode().len(), 11);
         assert_eq!(Request::SetRadio { freq_khz: 869525, bw_hz: 250000, sf: 11, cr: 5, repeat: Some(true) }.encode()[11], 1);
         assert_eq!(Request::SetFloodScope(None).encode(), [63]);
+        assert_eq!(Request::SetSendScope(SendScope::Default).encode(), [54, 0]);
+        assert_eq!(Request::SetSendScope(SendScope::Everywhere).encode(), [54, 1]);
+        let region = Request::SetSendScope(SendScope::Region([7; 16])).encode();
+        assert_eq!((&region[..2], &region[2..]), (&[54u8, 0][..], &[7u8; 16][..]));
         assert_eq!(Request::SetFloodScope(Some(("north".into(), [4; 16]))).encode().len(), 1 + 31 + 16);
         assert_eq!(Request::SetPathHashMode(1).encode(), [61, 0, 1]);
         assert_eq!(Request::SelfTelemetry.encode(), [39, 0, 0, 0]);

@@ -7,6 +7,7 @@ use crate::radio::packet::{decrypt_channel_post, payload, ContactCard, Packet};
 use crate::radio::protocol::{error_text, ReceivedMessage, Origin};
 use crate::radio::session::{ContactList, Event, Session};
 use crate::radio::transport::Target;
+use crate::radio::protocol::SendScope;
 use crate::radio::{kind, telemetry, text, Contact, DeviceInfo, Push, Reply, Request, SelfInfo};
 use crate::repeater::{self, Admin, Ask};
 use crate::store::{Settings, Store};
@@ -224,7 +225,22 @@ pub struct App {
     /// Sender names whose channel / room-server posts are dropped.
     pub blocked_names: Vec<String>,
     pub selected: Option<ChatKey>,
+    /// The region each channel's messages are sent to, by channel key: a region name, or [`EVERYWHERE`]. A channel
+    /// not listed uses the radio's default region.
+    pub channel_regions: HashMap<[u8; 16], String>,
+    /// The region the radio sends floods to now, as Farscape last set it; None until set on this link.
+    send_scope: Option<SendScope>,
+    /// Keep conversations on the radio: favourite the companions and rooms you write to, and add them back (as
+    /// favourites) when the radio drops them. On unless turned off.
+    pub keep_chats: bool,
+    /// Contacts you took off the favourites yourself, which are then left alone until you favourite them again.
+    pub keep_chats_off: HashSet<[u8; 32]>,
+    /// Contacts already favourited or added back on this link, so a radio that refuses isn't asked again and again.
+    kept_this_link: HashSet<[u8; 32]>,
 }
+
+/// A channel region meaning "no region": the channel's messages go everywhere, whatever the radio's default.
+pub const EVERYWHERE: &str = "*";
 
 impl App {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> App {
@@ -237,7 +253,24 @@ impl App {
             .filter_map(|h| util::unhex(h)?.try_into().ok())
             .collect();
         app.blocked_names = app.settings.get("blocked_names").unwrap_or("").split('\n').filter(|n| !n.is_empty()).map(str::to_string).collect();
+        app.load_regions_and_keeping();
         app
+    }
+
+    fn load_regions_and_keeping(&mut self) {
+        self.channel_regions = self
+            .settings
+            .get("channel_regions")
+            .unwrap_or("")
+            .lines()
+            .filter_map(|l| {
+                let (key, name) = l.split_once(' ')?;
+                let name = if name == EVERYWHERE { name.to_string() } else { util::region_name(name)? };
+                Some((util::unhex(key)?.try_into().ok()?, name))
+            })
+            .collect();
+        self.keep_chats = self.settings.get("keep_chats") != Some("off");
+        self.keep_chats_off = self.settings.get("keep_chats_off").unwrap_or("").split(',').filter_map(|h| util::unhex(h)?.try_into().ok()).collect();
     }
 
     fn build(wake: Arc<dyn Fn() + Send + Sync>) -> App {
@@ -287,6 +320,11 @@ impl App {
             blocked_keys: Vec::new(),
             blocked_names: Vec::new(),
             selected: None,
+            channel_regions: HashMap::new(),
+            send_scope: None,
+            keep_chats: true,
+            keep_chats_off: HashSet::new(),
+            kept_this_link: HashSet::new(),
         }
     }
 
@@ -370,6 +408,8 @@ impl App {
         self.channel_cache_identity = None;
         self.confirmed_channels.clear();
         self.device = None;
+        self.send_scope = None;
+        self.kept_this_link.clear();
         self.last_channel_retry = Instant::now();
         self.ask(Request::DeviceQuery, Purpose::Plain);
         self.ask(Request::AppStart, Purpose::Plain);
@@ -415,7 +455,42 @@ impl App {
             // Until it is read back, the slot holds what the radio says, not what was cached.
             self.confirmed_channels.remove(index);
         }
+        // The radio has one region for all its flood sends, so it is set just before each send that may flood:
+        // the channel's region for a channel message, the default for anything to a contact.
+        if let Some(scope) = self.scope_for(&request, &purpose).filter(|s| self.send_scope != Some(*s)) {
+            self.session.put_back(request, purpose);
+            self.send_scope = Some(scope);
+            self.session.send(Request::SetSendScope(scope), Purpose::Quiet);
+            return;
+        }
         self.session.send(request, purpose);
+    }
+
+    /// The region a request should go out in, if it may flood and the radio can be told (protocol 8 and later).
+    fn scope_for(&self, request: &Request, purpose: &Purpose) -> Option<SendScope> {
+        let protocol = self.device.as_ref()?.protocol;
+        if protocol < 8 {
+            return None;
+        }
+        let scope = match (request, purpose) {
+            (Request::SendChannelText { .. }, Purpose::Send(ChatKey::Channel(secret), _)) => self.channel_scope(secret, protocol),
+            (Request::SendChannelText { .. } | Request::SendText { .. } | Request::Login { .. } | Request::RemoteStatus(_)
+                | Request::RemoteTelemetry(_) | Request::RemoteBinary { .. }, _) => SendScope::Default,
+            _ => return None,
+        };
+        // Nothing to undo: with no channel regions in use, the radio is left as it is.
+        if scope == SendScope::Default && self.send_scope.is_none() && self.channel_regions.is_empty() {
+            return None;
+        }
+        Some(scope)
+    }
+
+    fn channel_scope(&self, secret: &[u8; 16], protocol: u8) -> SendScope {
+        match self.channel_regions.get(secret).map(String::as_str) {
+            Some(EVERYWHERE) if protocol >= 12 => SendScope::Everywhere,
+            Some(EVERYWHERE) | None => SendScope::Default,
+            Some(name) => SendScope::Region(util::region_key(name)),
+        }
     }
 
     /// Called regularly: handle what the radio sent, timers and retries, and send the next request.
@@ -640,6 +715,8 @@ impl App {
     /// The radio refused a request.
     fn on_refusal(&mut self, request: Request, purpose: Purpose, why: &str) {
         match (&request, purpose) {
+            // The radio's region is no longer known: it is set again before the next send.
+            (Request::SetSendScope(_), _) => self.send_scope = None,
             (_, Purpose::Quiet) => {}
             // Not on the radio (or firmware without the look-up): heard, not added.
             (_, Purpose::NewNode(c)) => self.heard_not_added(*c),
@@ -740,6 +817,7 @@ impl App {
             let dropped: Vec<_> = self.contacts.iter().filter(|c| !list.contacts.iter().any(|n| n.pubkey == c.pubkey)).map(|c| (c.pubkey, c.name.clone())).collect();
             for (pk, _) in &dropped {
                 self.mark_removed(*pk, "radio");
+                self.keep_dropped(*pk);
             }
             self.remember_dropped_names(dropped);
             for c in &list.contacts {
@@ -748,6 +826,7 @@ impl App {
             self.contacts = list.contacts;
             self.contacts_dirty = true;
             self.contact_retries = 0;
+            self.keep_conversations();
         } else {
             // Some of the list was lost on the way (a dropped or damaged frame): a contact missing from it may well
             // still be on the radio, so nothing is removed, and the list is read again.
@@ -807,6 +886,7 @@ impl App {
             Push::ContactDeleted(pk) => {
                 // The radio removed it by itself, usually to make room for a new contact when its list is full.
                 self.mark_removed(pk, "radio");
+                self.keep_dropped(pk);
                 let dropped: Vec<_> = self.contacts.iter().filter(|c| c.pubkey == pk).map(|c| (c.pubkey, c.name.clone())).collect();
                 self.remember_dropped_names(dropped);
                 self.contacts.retain(|c| c.pubkey != pk);
@@ -1065,6 +1145,9 @@ impl App {
         }
         self.chats.entry(key).or_default().msgs.push(msg);
         self.ask(request, Purpose::Send(key, id));
+        if let ChatKey::Contact(pk) = key {
+            self.keep_favourite(pk);
+        }
     }
 
     /// Send a failed outgoing message again. It is sent as a fresh message, timestamped now, and the failed copy is
@@ -1413,14 +1496,110 @@ impl App {
         self.ask(Request::GetTuning, Purpose::Plain);
     }
     pub fn save_scope(&mut self, name: Option<&str>) {
-        let scope = name.map(|n| {
-            let n = n.trim().trim_start_matches('#');
-            (n.to_string(), util::hashtag_secret(&format!("#{n}")))
+        let scope = name.and_then(util::region_name).map(|n| {
+            let key = util::region_key(&n);
+            (n, key)
         });
         let purpose = self.change("Region");
         self.ask(Request::SetFloodScope(scope), purpose);
         self.ask(Request::GetFloodScope, Purpose::Plain);
     }
+    /// Sets the region a channel's messages go to: a region name, [`EVERYWHERE`], or empty for the radio's default.
+    /// Kept by Farscape, not the radio, so it can be set with no radio connected.
+    pub fn set_channel_region(&mut self, secret: [u8; 16], region: &str) -> Result<(), &'static str> {
+        let region = region.trim();
+        match region {
+            "" => {
+                self.channel_regions.remove(&secret);
+            }
+            EVERYWHERE => {
+                self.channel_regions.insert(secret, EVERYWHERE.to_string());
+            }
+            name => {
+                let name = util::region_name(name).ok_or("A region name is 1 to 30 characters")?;
+                self.channel_regions.insert(secret, name);
+            }
+        }
+        let mut lines: Vec<String> = self.channel_regions.iter().map(|(k, n)| format!("{} {n}", util::hex(k))).collect();
+        lines.sort();
+        self.settings.set("channel_regions", &lines.join("\n"));
+        self.settings.save().map_err(|_| "Could not save the channel's region")?;
+        let name = self.channels.iter().find(|c| c.secret == secret).map_or_else(|| "a channel".to_string(), |c| c.name.clone());
+        self.note(match self.channel_regions.get(&secret).map(String::as_str) {
+            None => format!("{name} sends in the radio's default region"),
+            Some(EVERYWHERE) => format!("{name} sends with no region"),
+            Some(r) => format!("{name} sends in region #{r}"),
+        });
+        Ok(())
+    }
+
+    /// The region a channel's messages go to: Some(name), Some([`EVERYWHERE`]), or None for the radio's default.
+    pub fn channel_region(&self, secret: &[u8; 16]) -> Option<&str> {
+        self.channel_regions.get(secret).map(String::as_str)
+    }
+
+    /// Turns keeping conversations on the radio on or off.
+    pub fn set_keep_chats(&mut self, on: bool) -> Result<(), &'static str> {
+        self.keep_chats = on;
+        self.settings.set("keep_chats", if on { "" } else { "off" });
+        self.settings.save().map_err(|_| "Could not save the setting")?;
+        if on {
+            self.keep_conversations();
+        }
+        Ok(())
+    }
+
+    fn save_keep_chats_off(&mut self) {
+        let mut keys: Vec<String> = self.keep_chats_off.iter().map(|pk| util::hex(pk)).collect();
+        keys.sort();
+        self.settings.set("keep_chats_off", &keys.join(","));
+        let _ = self.settings.save();
+    }
+
+    /// Whether Farscape keeps this contact on the radio: a companion or room you have written to, unless you took it off
+    /// the favourites yourself.
+    fn kept(&self, pk: &[u8; 32], kind: u8) -> bool {
+        self.keep_chats
+            && (kind == kind::COMPANION || kind == kind::ROOM)
+            && !self.keep_chats_off.contains(pk)
+            && self.chats.get(&ChatKey::Contact(*pk)).is_some_and(|c| c.msgs.iter().any(|m| m.out))
+    }
+
+    /// Favourites a kept contact that isn't yet, once per link.
+    fn keep_favourite(&mut self, pk: [u8; 32]) {
+        let Some(mut c) = self.contact(&pk).cloned() else { return };
+        if c.is_favourite() || !self.kept(&pk, c.kind) || !self.kept_this_link.insert(pk) {
+            return;
+        }
+        c.flags |= 1;
+        self.note(format!("{} marked as a favourite, so the radio keeps your conversation", c.name));
+        self.ask(Request::SaveContact(c), Purpose::Quiet);
+        self.ask(Request::GetContact(pk), Purpose::Plain);
+    }
+
+    /// Favourites every contact Farscape keeps that the radio has but not as a favourite.
+    fn keep_conversations(&mut self) {
+        if !self.connected() || !self.keep_chats {
+            return;
+        }
+        let keys: Vec<[u8; 32]> = self.contacts.iter().filter(|c| !c.is_favourite()).map(|c| c.pubkey).collect();
+        for pk in keys {
+            self.keep_favourite(pk);
+        }
+    }
+
+    /// Puts a kept contact the radio dropped back on it, as a favourite so it isn't dropped again. Once per link.
+    fn keep_dropped(&mut self, pk: [u8; 32]) {
+        let Some(mut c) = self.contact(&pk).cloned() else { return };
+        if !self.connected() || !self.kept(&pk, c.kind) || !self.kept_this_link.insert(pk) {
+            return;
+        }
+        c.flags |= 1;
+        self.note(format!("The radio dropped {}; added it back as a favourite to keep your conversation", c.name));
+        self.ask(Request::SaveContact(c), Purpose::Quiet);
+        self.ask(Request::GetContact(pk), Purpose::Plain);
+    }
+
     pub fn save_custom_var(&mut self, name: &str, value: &str) {
         let purpose = self.change(name);
         self.ask(Request::SetCustomVar { name: name.to_string(), value: value.to_string() }, purpose);
@@ -1545,8 +1724,13 @@ impl App {
     }
 
     /// Mark a contact as a favourite (contact flag bit 0), which the radio keeps when it overwrites old contacts.
+    /// You choosing: taking a contact off the favourites also stops Farscape favouriting it for you.
     pub fn set_favourite(&mut self, pubkey: [u8; 32], favourite: bool) -> bool {
         let Some(mut c) = self.contact(&pubkey).cloned() else { return false };
+        if favourite == self.keep_chats_off.contains(&pubkey) {
+            if favourite { self.keep_chats_off.remove(&pubkey) } else { self.keep_chats_off.insert(pubkey) };
+            self.save_keep_chats_off();
+        }
         c.flags = if favourite { c.flags | 1 } else { c.flags & !1 };
         let label = format!("{} {}", c.name, if favourite { "marked as a favourite" } else { "no longer a favourite" });
         let purpose = self.change(label);
@@ -1982,6 +2166,141 @@ pub(crate) mod tests {
         app.upsert_contact(stored);
         assert!(app.discovered.is_empty(), "once a contact, it leaves the heard list");
         assert!(!app.add_discovered([0x99; 32]), "only nodes that were heard");
+    }
+
+    /// A connected app speaking `protocol`, with one confirmed channel.
+    fn app_with_channel(protocol: u8, secret: [u8; 16]) -> (App, Receiver<Vec<u8>>) {
+        let (mut app, sent) = connected_app();
+        app.channel_regions.clear();
+        app.device = Some(DeviceInfo { max_channels: 1, protocol, ..Default::default() });
+        app.channels.push(Channel { idx: 0, name: "#hike".into(), secret });
+        app.confirmed_channels.insert(0);
+        (app, sent)
+    }
+
+    #[test]
+    fn a_channel_region_is_set_just_before_its_messages_and_undone_for_contacts() {
+        let secret = [0x31; 16];
+        let (mut app, sent) = app_with_channel(14, secret);
+        let bob = [0x44; 32];
+        hear(&mut app, bob, kind::COMPANION, "Bob", &[], true);
+        while sent.try_recv().is_ok() {}
+        app.set_channel_region(secret, "#north").unwrap();
+        assert_eq!(app.channel_region(&secret), Some("north"), "kept without the #");
+
+        app.send_text(ChatKey::Channel(secret), "hello");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap(), Request::SetSendScope(SendScope::Region(util::region_key("north"))).encode());
+        app.receive(&[0]);
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap()[0], 3, "then the message");
+        app.receive(&[0]);
+
+        // A second message in the same region doesn't set it again.
+        app.send_text(ChatKey::Channel(secret), "again");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap()[0], 3);
+        app.receive(&[0]);
+
+        // A message to a contact goes back to the radio's default region first.
+        app.keep_chats = false;
+        app.send_text(ChatKey::Contact(bob), "hi Bob");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap(), Request::SetSendScope(SendScope::Default).encode());
+    }
+
+    #[test]
+    fn no_region_needs_newer_firmware_and_old_firmware_is_left_alone() {
+        let secret = [0x32; 16];
+        let (mut app, sent) = app_with_channel(12, secret);
+        app.set_channel_region(secret, EVERYWHERE).unwrap();
+        app.send_text(ChatKey::Channel(secret), "everyone");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap(), Request::SetSendScope(SendScope::Everywhere).encode());
+
+        let (mut app, sent) = app_with_channel(11, secret);
+        app.set_channel_region(secret, EVERYWHERE).unwrap();
+        app.send_text(ChatKey::Channel(secret), "everyone");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap(), Request::SetSendScope(SendScope::Default).encode(), "protocol 11 has no unscoped sends");
+
+        let (mut app, sent) = app_with_channel(7, secret);
+        app.set_channel_region(secret, "north").unwrap();
+        app.send_text(ChatKey::Channel(secret), "hello");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap()[0], 3, "firmware before protocol 8 just sends");
+
+        let (mut app, sent) = app_with_channel(14, secret);
+        app.send_text(ChatKey::Channel(secret), "hello");
+        app.pump();
+        assert_eq!(sent.try_recv().unwrap()[0], 3, "with no regions in use the radio is left as it is");
+        assert!(app.set_channel_region(secret, &"x".repeat(31)).is_err());
+        app.set_channel_region(secret, "north").unwrap();
+        app.set_channel_region(secret, "").unwrap();
+        assert_eq!(app.channel_region(&secret), None);
+    }
+
+    #[test]
+    fn writing_to_a_contact_favourites_it_unless_you_unfavourited_it() {
+        let (mut app, _sent) = connected_app();
+        app.keep_chats = true;
+        app.keep_chats_off.clear();
+        let (bob, rep) = ([0x46; 32], [0x47; 32]);
+        hear(&mut app, bob, kind::COMPANION, "Bob", &[], true);
+        hear(&mut app, rep, kind::REPEATER, "Hilltop", &[], true);
+        app.send_text(ChatKey::Contact(bob), "hi");
+        let saves = |app: &App| queued_commands(app).into_iter().filter_map(|r| match r { Request::SaveContact(c) => Some(c), _ => None }).collect::<Vec<_>>();
+        assert!(matches!(&saves(&app)[..], [c] if c.pubkey == bob && c.is_favourite()));
+        app.send_text(ChatKey::Contact(rep), "ver");
+        assert_eq!(saves(&app).len(), 1, "a repeater's console isn't a conversation");
+
+        // Taking it off the favourites yourself is respected.
+        let (mut app, _sent) = connected_app();
+        app.keep_chats = true;
+        app.keep_chats_off.clear();
+        hear(&mut app, bob, kind::COMPANION, "Bob", &[], true);
+        assert!(app.set_favourite(bob, false));
+        app.send_text(ChatKey::Contact(bob), "hi");
+        assert!(saves(&app).iter().all(|c| !c.is_favourite()));
+        assert!(app.set_favourite(bob, true));
+        assert!(!app.keep_chats_off.contains(&bob), "favouriting it again hands it back");
+    }
+
+    #[test]
+    fn a_kept_conversation_the_radio_drops_is_added_back_as_a_favourite() {
+        let (mut app, _sent) = connected_app();
+        app.keep_chats = true;
+        app.keep_chats_off.clear();
+        let (bob, ann) = ([0x48; 32], [0x49; 32]);
+        hear(&mut app, bob, kind::COMPANION, "Bob", &[], true);
+        hear(&mut app, ann, kind::COMPANION, "Ann", &[], true);
+        outgoing(&mut app, ChatKey::Contact(bob), 100, "hi");
+        app.receive(&{
+            let mut f = vec![0x8F];
+            f.extend(bob);
+            f
+        });
+        let queued = queued_commands(&app);
+        assert!(queued.iter().any(|r| matches!(r, Request::SaveContact(c) if c.pubkey == bob && c.is_favourite() && c.name == "Bob")));
+        app.receive(&{
+            let mut f = vec![0x8F];
+            f.extend(ann);
+            f
+        });
+        assert!(!queued_commands(&app).iter().any(|r| matches!(r, Request::SaveContact(c) if c.pubkey == ann)), "never written to");
+
+        // With keeping turned off, nothing is added back.
+        let (mut app, _sent) = connected_app();
+        app.keep_chats = true;
+        hear(&mut app, bob, kind::COMPANION, "Bob", &[], true);
+        outgoing(&mut app, ChatKey::Contact(bob), 100, "hi");
+        app.keep_chats = false;
+        app.receive(&{
+            let mut f = vec![0x8F];
+            f.extend(bob);
+            f
+        });
+        assert!(!queued_commands(&app).iter().any(|r| matches!(r, Request::SaveContact(_))), "off: nothing added back");
     }
 
     #[test]

@@ -28,3 +28,23 @@ test('the fullscreen key works in Chat too, as the header key does',()=>{
   const handler=source.slice(source.indexOf('window.handleChatShortcut='),source.indexOf('window.handleReaderShortcut='));
   assert.match(handler,/\['id:collapseHeader','id:fullscreenToggle'\]/);
 });
+// Browsers leave fullscreen on Escape themselves; Keyboard Lock (where offered) holds Escape for the page so an open
+// text box can take it, and an Escape nothing takes still leaves fullscreen, from a text box too.
+test('fullscreen holds Escape for the page where Keyboard Lock is offered, and lets it go on leaving',async()=>{
+  const code=js.slice(js.indexOf('let fullscreenEscapeLocked=false;'),js.indexOf('function exitFullscreenFromKeyboard('));
+  const calls=[];let fullscreen=true;
+  const ctx={activeFullscreenElement:()=>fullscreen?{}:null,Promise,globalThis:{navigator:{keyboard:{lock:async keys=>{calls.push(['lock',keys]);},unlock:()=>calls.push(['unlock'])}}}};
+  vm.createContext(ctx);vm.runInContext(code.replace('let fullscreenEscapeLocked','var fullscreenEscapeLocked'),ctx);
+  ctx.lockFullscreenEscape();await new Promise(r=>setTimeout(r,0));
+  assert.equal(JSON.stringify(calls),'[["lock",["Escape"]]]');assert.equal(ctx.fullscreenEscapeLocked,true);
+  ctx.unlockFullscreenEscape();assert.equal(calls.length,1,'still fullscreen: kept');
+  fullscreen=false;ctx.unlockFullscreenEscape();assert.deepEqual(calls.at(-1),['unlock']);assert.equal(ctx.fullscreenEscapeLocked,false);
+  // Browsers without the API (Safari, Firefox) keep their own Escape.
+  const bare={activeFullscreenElement:()=>({}),Promise,globalThis:{navigator:{}}};vm.createContext(bare);vm.runInContext(code,bare);
+  assert.doesNotThrow(()=>{bare.lockFullscreenEscape();bare.unlockFullscreenEscape();});
+});
+test('with Escape held, an Escape a text box did not take still leaves fullscreen',()=>{
+  const start=js.indexOf("document.addEventListener('keydown',e=>{\n  if($('messageZoomDialog').open) return;"),handler=js.slice(start,js.indexOf('});',start));
+  assert.match(handler,/keyboardTargetIsTextEntry\(e\.target\) && fullscreenEscapeLocked && e\.key==='Escape' && !e\.defaultPrevented[^\n]*exitFullscreenFromKeyboard\(\)/);
+  assert.match(js,/await request\.call\(document\.documentElement\);\n\s*lockFullscreenEscape\(\);/);
+});

@@ -77,3 +77,69 @@ test('stepping every track keeps custom heights in proportion, between 1 and 40 
   c.selectedTrackGroup='gone';assert.equal(c.api.changeSelectedTrackHeight(1),false,'a deleted group is not selected');
 });
 test('R replies to the selected timeline message and can be changed',()=>{const {defaults,validateShortcut}=api;assert.equal(defaults['context:reply'],'R');assert.match(validateShortcut({},'id:liveToggle','R'),/already assigned/i);assert.equal(validateShortcut({'context:reply':''},'id:liveToggle','R'),'');assert.match(source,/key==='context:reply'\)\{if\(!replyToSelectedMessage\(\)\)return false;\}/);const app=fs.readFileSync(__dirname+'/app.js','utf8');const fn=app.slice(app.indexOf('function replyToSelectedMessage('));assert.match(fn,/if\(mode!=='timeline' \|\| !selected\)return false;/);assert.match(fn,/replyToMessage\(selected,/);});
+
+test('every action has a default key, and no two keys that can be pressed in the same place clash',()=>{
+  const {defaults,shortcutScopesOverlap,validateShortcut}=api,entries=Object.entries(defaults);
+  for(const key of ['id:timelineNewChat','id:showAll','id:exitTrackFocus','id:stopPlayback','id:playheadClock','op:later','id:singleLineTracks',
+    'context:messageActions','context:enlarge','context:showInChat','context:compose','context:composeLarge','context:hideTrack','view:chat','view:settings','view:colorMode',
+    'chat:mute','chat:favourite','chat:region','chat:markRead','chat:list','chat:newest'])assert.ok(defaults[key],`${key} has a key`);
+  assert.ok(!('view:eink' in defaults),'there is no e-reader view in the browser-only site');
+  assert.equal(defaults['view:timeline'],'','the view keys open the timeline');
+  assert.equal(defaults['view:chat'],'~');
+  assert.equal(api.shortcutFromKey({key:'`',code:'Backquote'}),'~','the key left of 1 is ~');
+  for(let n=1;n<=10;n++)assert.equal(defaults[`view:timelineView${n}`],String(n%10),`timeline view ${n} is on ${n%10}`);
+  for(const [a,x] of entries)for(const [b,y] of entries)if(a<b && x && x===y)assert.equal(shortcutScopesOverlap(a,b),false,`${a} and ${b} both use ${x}`);
+  for(const [key,chord] of entries)if(chord)assert.equal(validateShortcut({},key,chord),'',`${key}: ${chord}`);
+});
+test('Chat’s keys can reuse the timeline’s, but not the header’s or the ones that work in both views',()=>{
+  const {shortcutScopesOverlap,validateShortcut}=api;
+  assert.equal(shortcutScopesOverlap('chat:mute','context:messageActions'),false);
+  assert.equal(shortcutScopesOverlap('chat:mute','view:chat'),true);
+  assert.equal(shortcutScopesOverlap('chat:mute','id:fullscreenToggle'),true);
+  assert.equal(shortcutScopesOverlap('view:chat','id:playToggle'),true);
+  assert.match(validateShortcut({},'chat:mute','E'),/already assigned/);
+  assert.match(validateShortcut({},'view:settings','K'),/already assigned/);
+  assert.equal(validateShortcut({},'chat:region','K'),'');
+});
+test('comma can be a shortcut, as Settings’ default',()=>{
+  assert.equal(api.shortcutFromKey({code:'Comma',key:','}),',');
+  assert.equal(api.shortcutFromKey({code:'Comma',key:'<',shiftKey:true}),'Shift+,');
+  assert.equal(api.defaults['view:settings'],',');
+});
+test('a new default gives way to a key someone already saved for another action',()=>{
+  const store={'farscape.button-shortcuts.v1':JSON.stringify({'id:playToggle':'N'})};
+  const el=()=>({value:'',addEventListener(){},replaceChildren(){},setAttribute(){},removeAttribute(){},hasAttribute(){return false},getAttribute(){return null},classList:{contains(){return false}}});
+  const elements={shortcutTarget:el(),shortcutCapture:el(),shortcutEditStatus:el()};
+  const ctx={module:{exports:{}},localStorage:{getItem:k=>store[k]??null,setItem(){}},window:{},
+    document:{getElementById:id=>elements[id]||(elements[id]=el()),querySelectorAll:()=>[],querySelector:()=>null,addEventListener(){},createElement:el},
+    MutationObserver:class{observe(){}},setTimeout};
+  // Run the browser half as a page would, then read the bindings it settled on.
+  vm.createContext(ctx);vm.runInContext(source.replace("refreshTooltips();renderTargets();\n})();","window.bindings=toolbarBindings;window.saved=()=>saved;\n})();"),ctx);
+  assert.equal(ctx.window.saved()['context:compose'],'','the new N for writing to the selected track stays unassigned');
+  assert.equal(ctx.window.saved()['id:playToggle'],'N');
+});
+test('the reply key answers the enlarged message in the big bubble, but not while typing',()=>{
+  const el=(id='')=>({id,value:'',textContent:'',dataset:{},addEventListener(){},replaceChildren(){},setAttribute(){},removeAttribute(){},hasAttribute(){return false},getAttribute(){return null},classList:{contains(){return false}}});
+  const dialog=el(),elements={messageZoomDialog:dialog,shortcutTarget:el(),shortcutCapture:el(),shortcutEditStatus:el()};
+  let replies=0,canReply=true;
+  const ctx={module:{exports:{}},localStorage:{getItem:()=>null,setItem(){}},
+    window:{replyInMessageZoom(){if(!canReply)return false;replies++;return true;}},
+    document:{getElementById:id=>elements[id]||(elements[id]=el(id)),querySelectorAll:q=>q==='dialog[open]'?[dialog]:[],querySelector:()=>null,addEventListener(){},createElement:el},
+    MutationObserver:class{observe(){}},setTimeout};
+  // Only the key handling is under test: skip drawing the Settings list and tooltips.
+  vm.createContext(ctx);vm.runInContext(source.replace("refreshTooltips();renderTargets();\n})();","})();"),ctx);
+  const press=target=>{let prevented=false;const handled=ctx.window.handleReaderShortcut({code:'KeyR',key:'r',target,preventDefault(){prevented=true}});return handled&&prevented;};
+  assert.equal(press({closest:()=>null}),true);
+  assert.equal(replies,1);
+  assert.equal(press({closest:()=>({})}),false,'R is typed in a text box');
+  canReply=false;
+  assert.equal(press({closest:()=>null}),false,'nothing to answer, such as a new message');
+  assert.equal(replies,1);
+});
+test('B enlarges the selected message, and Ctrl+S switches views with the big bubble open, even while typing',()=>{
+  const {defaults,validateShortcut}=api;
+  assert.equal(defaults['context:enlarge'],'B');assert.equal(defaults['reader:switchView'],'Ctrl+S');
+  assert.equal(validateShortcut({},'context:enlarge','B'),'');assert.equal(validateShortcut({},'reader:switchView','Ctrl+S'),'');
+  assert.equal(api.shortcutFromKey({key:'s',code:'KeyS',ctrlKey:true}),'Ctrl+S');
+  assert.match(source,/chord===effectiveBinding\(bindings,'reader:switchView'\) && \(shortcutMayActivate\(event\)\|\|\/\(\?:\^\|\\\+\)\(\?:Ctrl\|Alt\|Meta\)\\\+\/\.test\(chord\)\)\)switchViewKeepingBubble\(\);/);
+});

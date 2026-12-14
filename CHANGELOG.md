@@ -6,6 +6,16 @@ section) and leave older lines as they are.
 Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a version was released. Each change is one
 `- ` line.
 
+## 2026-12-14
+
+- The interface now matches Farscape on EastMesh main (eastmesh/farscape, up to 14 December), with the changes below.
+- **Timeline views:** keys **1** to **9** and **0** switch between ten timeline views, each with its own hidden tracks, track order and heights, collapsed groups, focused track or group and time scale. Changes are kept in the view as you make them, and a view you open for the first time starts as a copy of the one you were on. The **View** box on the toolbar switches too, and a view key in Chat opens the timeline on that view. Chat moves to **~** (the key left of 1).
+- Every button now has a keyboard shortcut, and all of them can be changed in Settings → Shortcuts, which groups the actions (Anywhere, Timeline, Selected message or track, Big bubble, Text boxes, Chat) and lists every shortcut under the same headings. New ones include **,** Settings, **D** light or dark; on the timeline **H** hide the selected track, **A** show hidden tracks, **N** / **Shift+N** write to the selected track, **B** enlarge the selected message, **M** its actions and **O** show it in Chat; in Chat **M** mute, **F** favourite, **G** channel region, **Shift+M** mark all read, **P** find a chat and **End** newest message.
+- While a message is enlarged or the large text box is open, **Ctrl+S** switches between Chat and the timeline without closing it, keeping your draft, and **R** replies to the enlarged message.
+- In fullscreen, **Escape** closes an open text box or enlarged message without leaving fullscreen (in Chrome, Edge and other Chromium browsers over `https://` or on `localhost`).
+- Each channel can have its own region, so its messages only go to the repeaters that carry that region: set it from the track's palette button or the region button beside a channel's name in Chat. A channel can also use the radio's default region, or no region at all. This needs companion firmware that supports regions.
+- Companions and rooms you write to are now favourites on the radio, so it keeps them when its contact list is full; if the radio drops one anyway, Farscape adds it back. Settings → Contacts → **Keep my conversations on the radio** turns this off.
+
 ## 2026-12-12
 
 - On the timeline, R replies to the selected message (change it in Settings → Shortcuts).

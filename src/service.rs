@@ -177,7 +177,7 @@ pub(crate) fn contacts_json(app: &App, ids: &mut HashMap<ChatKey, usize>) -> Val
     // Everything blocked, by key (named as well as Farscape can) and by the names senders post under.
     let blocked_keys: Vec<_> = app.blocked_keys.iter().map(|pk| json!({"key":crate::util::hex(pk),"name":app.name_of(pk)})).collect();
     json!({"connected":app.connected() && app.me.is_some(),"contacts":contacts,"heard":heard,"histories":histories,"removed":removed,
-           "blocked":{"keys":blocked_keys,"names":app.blocked_names},
+           "blocked":{"keys":blocked_keys,"names":app.blocked_names},"keepChats":app.keep_chats,
            "max":app.device.as_ref().map(|d|d.max_contacts),
            "manualAdd":app.me.as_ref().map(|m|m.manual_add_contacts != 0),
            "autoadd":app.autoadd.map(|(config,hops)|json!({"config":config,"hops":hops}))})
@@ -304,6 +304,13 @@ impl StateCache {
 }
 
 /// `object`, a JSON object, written out with one more member, `name`, whose value is the JSON text `raw`.
+/// What the radio can do with channel regions: whether it can send a channel's messages in a region of its own
+/// (protocol 8 and later), with no region at all (12 and later), and its default region, if one is set.
+fn regions_json(app: &App) -> Value {
+    let protocol = app.device.as_ref().map_or(0, |d| d.protocol);
+    json!({"supported":protocol>=8,"everywhere":protocol>=12,"default":app.default_scope.as_ref().and_then(|s| s.as_ref().map(|(n,_)| n.as_str()))})
+}
+
 pub(crate) fn with_raw_member(object: &Value, name: &str, raw: &str) -> String { with_raw_member_text(object.to_string(), name, raw) }
 
 /// The body of /api/state: the connection, every channel and companion or room with its newest messages, and the radio.
@@ -315,7 +322,7 @@ pub(crate) fn state_body(app: &App, ids: &mut HashMap<ChatKey, usize>, cache: &m
         let key = ChatKey::Channel(ch.secret);
         let (id, chat) = (id_of(key), app.chats.get(&key));
         shown.insert(key);
-        let meta = json!({"id":id,"slot":ch.idx,"preferenceId":cache.preference_id(key, seed),"name":app.chat_title(&key),"confirmed":app.channel_confirmed(&ch.secret),"unread":chat.map_or(0,|c| c.unread)});
+        let meta = json!({"id":id,"slot":ch.idx,"preferenceId":cache.preference_id(key, seed),"name":app.chat_title(&key),"confirmed":app.channel_confirmed(&ch.secret),"unread":chat.map_or(0,|c| c.unread),"region":app.channel_region(&ch.secret)});
         channels.push(with_raw_member(&meta, "messages", cache.messages(app, key, id)));
     }
     let mut contacts = Vec::new();
@@ -337,7 +344,7 @@ pub(crate) fn state_body(app: &App, ids: &mut HashMap<ChatKey, usize>, cache: &m
     cache.messages.retain(|key, _| shown.contains(key));
     let radio = app.me.as_ref().map(|m| json!({"name":m.name,"frequency":m.freq_khz,"bandwidth":m.bw_hz,"sf":m.sf,"cr":m.cr,"power":m.tx_power,"maxPower":m.max_tx_power,"lat":m.lat,"lon":m.lon,"repeat":app.device.as_ref().and_then(|d| d.repeat),"clock":app.device_clock.map(|(t,_)|t)}));
     let channel_limit = channel_text_limit(app.me.as_ref().map_or("",|m|m.name.as_str()));
-    let rest = json!({"connection":match &app.conn {Conn::Connected=>"Connected",Conn::Disconnected=>"Disconnected",Conn::Connecting(_)=>"Connecting"},"channelSyncReady":app.channel_sync_ready(),"preferenceSession":session,"radioIdentity":app.me.as_ref().map(|m|crate::util::hex(&m.pubkey)),"radio":radio,"remembered":saved.is_some(),"link":link_json(app,saved,paused),"limit":channel_limit,"limits":{"dm":MAX_TEXT_BYTES,"room":MAX_ROOM_POST_BYTES,"channel":channel_limit}});
+    let rest = json!({"connection":match &app.conn {Conn::Connected=>"Connected",Conn::Disconnected=>"Disconnected",Conn::Connecting(_)=>"Connecting"},"channelSyncReady":app.channel_sync_ready(),"preferenceSession":session,"radioIdentity":app.me.as_ref().map(|m|crate::util::hex(&m.pubkey)),"radio":radio,"remembered":saved.is_some(),"link":link_json(app,saved,paused),"limit":channel_limit,"limits":{"dm":MAX_TEXT_BYTES,"room":MAX_ROOM_POST_BYTES,"channel":channel_limit},"regions":regions_json(app)});
     let body = with_raw_member(&rest, "channels", &format!("[{}]", channels.join(",")));
     with_raw_member_text(body, "contacts", &format!("[{}]", contacts.join(",")))
 }
@@ -563,6 +570,15 @@ impl Service {
         // Changes asked of the radio by this action are numbered from here: the page asks how each went.
         let first_change = app.next_change_id();
         let result = match text("op") {
+            // A channel's region and keeping conversations are Farscape's settings, not the radio's.
+            "channel-region" => (|| {
+                let id = value["channel"].as_u64().ok_or("Select a channel")?;
+                match ids.iter().find(|(_,i)| **i as u64==id).map(|(k,_)|*k) {
+                    Some(ChatKey::Channel(secret)) => app.set_channel_region(secret,text("region")),
+                    _ => Err("Select a channel"),
+                }
+            })(),
+            "keep-chats" => match value["on"].as_bool() { Some(on) => app.set_keep_chats(on), None => Err("Choose on or off") },
             // Blocking is kept by Farscape, not the radio, so it works with no radio connected.
             "block" => (|| {
                 let on = value["blocked"].as_bool().ok_or("Choose block or unblock")?;
@@ -966,7 +982,7 @@ mod tests {
             let next = ids.len(); let id = *ids.entry(k).or_insert(next);
             let chat = app.chats.get(&k);
             let messages: Vec<_> = chat.into_iter().flat_map(|c| c.msgs.iter().rev().take(250)).map(|m| web_message(id, m)).collect();
-            json!({"id":id,"slot":ch.idx,"preferenceId":seed.map(|seed|channel_preference_id(seed,&ch.secret)),"name":app.chat_title(&k),"confirmed":app.channel_confirmed(&ch.secret),"unread":chat.map_or(0,|c| c.unread),"messages":messages})
+            json!({"id":id,"slot":ch.idx,"preferenceId":seed.map(|seed|channel_preference_id(seed,&ch.secret)),"name":app.chat_title(&k),"confirmed":app.channel_confirmed(&ch.secret),"unread":chat.map_or(0,|c| c.unread),"region":app.channel_region(&ch.secret),"messages":messages})
         }).collect();
         let mut contacts: Vec<_> = app.contacts.iter().filter_map(|c| {
             let kind = contact_kind(c.kind)?;
@@ -985,7 +1001,7 @@ mod tests {
             json!({"id":id,"preferenceId":seed.map(|seed|contact_preference_id(seed,&pk)),"kind":history_kind(app, &pk),"name":app.chat_title(&key),"unread":chat.map_or(0,|c|c.unread),"messages":messages,"joined":false,"busy":null,"login_error":null,"onRadio":false})
         }));
         let radio = app.me.as_ref().map(|m| json!({"name":m.name,"frequency":m.freq_khz,"bandwidth":m.bw_hz,"sf":m.sf,"cr":m.cr,"power":m.tx_power,"maxPower":m.max_tx_power,"lat":m.lat,"lon":m.lon,"repeat":app.device.as_ref().and_then(|d| d.repeat),"clock":app.device_clock.map(|(t,_)|t)}));
-        json!({"connection":match &app.conn {Conn::Connected=>"Connected",Conn::Disconnected=>"Disconnected",Conn::Connecting(_)=>"Connecting"},"channelSyncReady":app.channel_sync_ready(),"preferenceSession":session,"radioIdentity":app.me.as_ref().map(|m|crate::util::hex(&m.pubkey)),"channels":channels,"contacts":contacts,"radio":radio,"remembered":saved.is_some(),"link":link_json(app,saved,paused),"limit":channel_text_limit(app.me.as_ref().map_or("",|m|m.name.as_str())),"limits":{"dm":MAX_TEXT_BYTES,"room":MAX_ROOM_POST_BYTES,"channel":channel_text_limit(app.me.as_ref().map_or("",|m|m.name.as_str()))}})
+        json!({"connection":match &app.conn {Conn::Connected=>"Connected",Conn::Disconnected=>"Disconnected",Conn::Connecting(_)=>"Connecting"},"channelSyncReady":app.channel_sync_ready(),"preferenceSession":session,"radioIdentity":app.me.as_ref().map(|m|crate::util::hex(&m.pubkey)),"channels":channels,"contacts":contacts,"radio":radio,"remembered":saved.is_some(),"link":link_json(app,saved,paused),"limit":channel_text_limit(app.me.as_ref().map_or("",|m|m.name.as_str())),"limits":{"dm":MAX_TEXT_BYTES,"room":MAX_ROOM_POST_BYTES,"channel":channel_text_limit(app.me.as_ref().map_or("",|m|m.name.as_str()))},"regions":regions_json(app)})
     }
 
     #[test]

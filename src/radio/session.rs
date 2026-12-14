@@ -125,6 +125,11 @@ impl<P> Session<P> {
         true
     }
 
+    /// Put a request taken with [`Session::next`] back at the front of the queue, to go next after another one.
+    pub fn put_back(&mut self, request: Request, purpose: P) {
+        self.queue.push_front((request, purpose));
+    }
+
     /// Send a request at once, ahead of the queue, expecting no answer: for a restart or a reset.
     pub fn send_now(&mut self, request: &Request) {
         if let Some(link) = &self.link {

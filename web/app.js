@@ -27,12 +27,18 @@ function trackHeightForLines(lines,mobile) {
   return lines*(mobile?44:32);
 }
 const ADDED_TRACKS_STORAGE = 'meshcore.timeline.added-tracks.v1';
+// Saved timeline views (keys 1 to 0): {active, views:{"1":{…},…}}. The layout keys above always hold the active view.
+const TIMELINE_VIEWS_STORAGE = 'farscape.timeline-views.v1';
 let addedTimelineTracks=new Set();
 try { const saved=JSON.parse(localStorage.getItem(ADDED_TRACKS_STORAGE)||'[]'); if(Array.isArray(saved)) addedTimelineTracks=new Set(saved.filter(k=>typeof k==='string' && /^(channel|dm|room):[0-9]+$/.test(k))); } catch {}
 let trackColorOverrides = {}, hiddenTracks = new Set(), trackOrder=[], showAllOverride=false;
 const channelPreferenceIds=new Map();
 // Radio slot of each channel track, for removing a channel from the radio.
 const channelSlots=new Map();
+// Each channel's region, by channel id: a name, '*' for no region, or absent for the radio's default. Farscape keeps
+// it and sets it on the radio just before each of the channel's messages goes out.
+const channelRegions=new Map();
+let regionSupport={supported:false,everywhere:false,default:null};
 let channelEmojis={},channelSoundKeys={},channelSoundModes={};
 let channelLabelMode='emoji';
 try {const saved=localStorage.getItem('channelLabelMode');if(['name','emoji-name','emoji'].includes(saved))channelLabelMode=saved;}catch{}
@@ -1105,6 +1111,76 @@ function renderChatMute(){
   button.setAttribute('aria-label',label);button.title=label;
 }
 function isOutgoingMessage(m){return !!(m[7] ?? (!live && m[2]==='You'));}
+// Channel regions. A region keeps a channel's messages to the repeaters set up for it, so a local channel doesn't flood
+// the whole mesh. Messages you receive are not affected.
+function regionLabel(region){
+  if(region==='*')return 'No region';
+  if(region)return `#${region}`;
+  return regionSupport.default?`Default (#${regionSupport.default})`:'Default';
+}
+function regionDescription(region){
+  if(region==='*')return 'Messages on this channel go everywhere, whatever the radio’s default region.';
+  if(region)return `Messages on this channel go only to repeaters that carry #${region}.`;
+  return regionSupport.default?`Messages on this channel use the radio’s default region, #${regionSupport.default} (Settings → Advanced).`:'Messages on this channel use the radio’s default region. It has none, so they go everywhere.';
+}
+// The same control in the palette dialog and in Chat: which region, a name for one, and Save.
+function renderRegionControl(box,id,onSaved){
+  box.replaceChildren();
+  const current=channelRegions.has(id)?channelRegions.get(id):'';
+  const fields=element('div','','region-fields'),status=element('small','','setting-help');
+  status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+  const modeLabel=element('label','Send messages'),mode=element('select','');
+  const option=(value,text)=>{const o=element('option',text);o.value=value;mode.append(o);};
+  option('',regionSupport.default?`In the radio’s default region (#${regionSupport.default})`:'In the radio’s default region');
+  option('region','In a region of their own…');
+  if(regionSupport.everywhere||current==='*')option('*','With no region (everywhere)');
+  mode.value=current==='*'?'*':current?'region':'';
+  modeLabel.append(mode);
+  const nameLabel=element('label','Region name'),name=element('input','');
+  name.type='text';name.maxLength=31;name.autocomplete='off';name.placeholder='e.g. au-nsw';name.spellcheck=false;
+  name.value=current&&current!=='*'?`#${current}`:'';
+  nameLabel.append(name);
+  const save=element('button','Save region');save.type='button';
+  fields.append(modeLabel,nameLabel,save);
+  const show=()=>{nameLabel.hidden=mode.value!=='region';status.textContent=regionDescription(mode.value==='region'?(name.value.trim().replace(/^#+/,'')||'…'):mode.value);};
+  mode.onchange=()=>{show();if(mode.value==='region')name.focus();};
+  name.oninput=show;
+  save.onclick=async()=>{
+    const region=mode.value==='region'?name.value.trim().replace(/^#+/,'').trim():mode.value;
+    if(mode.value==='region'&&!region){status.textContent='Type the region’s name, as the repeaters have it.';name.focus();return;}
+    if(new TextEncoder().encode(region).length>30){status.textContent='A region name is at most 30 characters.';return;}
+    save.disabled=true;status.textContent='Saving…';
+    try{
+      await action('channel-region',{channel:id,region});
+      if(region)channelRegions.set(id,region);else channelRegions.delete(id);
+      status.textContent=`Saved. ${regionDescription(region)}`;
+      renderChatRegion();if(onSaved)onSaved();refresh();
+    }catch(error){status.textContent=`Couldn’t save the region: ${error.message||error}`;}
+    finally{save.disabled=false;}
+  };
+  box.append(fields,status);
+  if(!regionSupport.supported){
+    mode.disabled=name.disabled=save.disabled=true;
+    status.textContent=radioReady?'This radio’s firmware can’t give a channel a region of its own. Update the companion firmware to use regions.':'Connect the radio to set a region.';
+  }else show();
+}
+function renderChatRegion(){
+  const button=$('chatRegion');if(!button)return;
+  const id=channel(),shown=id!=null&&!contacts.has(id)&&channelSlots.has(id)&&live&&regionSupport.supported;
+  button.hidden=!shown;if(!shown)return;
+  const region=channelRegions.get(id)||'';
+  $('chatRegionText').textContent=regionLabel(region);
+  button.classList.toggle('region-set',!!region);
+  const label=`Region: ${regionLabel(region)}. Select to change where this channel’s messages go.`;
+  button.setAttribute('aria-label',label);button.title=label;
+}
+function openChannelRegion(id){
+  $('channelRegionName').textContent=title(id)||'';
+  renderRegionControl($('channelRegionBox'),id);
+  $('channelRegionDialog').showModal();
+}
+$('chatRegion').onclick=()=>{const id=channel();if(id!=null&&!contacts.has(id))openChannelRegion(id);};
+$('channelRegionClose').onclick=()=>$('channelRegionDialog').close();
 // Favourite contacts: when its contact list is full, the radio replaces the oldest contact that is not a favourite,
 // so a favourite stays. The chat heading's star and the chat menu set it here; Settings → Contacts and the repeater page
 // set it too. The radio answers in a moment, so the star shows the change at once and the next poll confirms it.
@@ -1194,7 +1270,7 @@ function chat() {
   if(same)saveChatScroll(id);
   const titleKind=contacts.has(id)?contacts.get(id).kind||'dm':'channel',titleEmoji=title(id)?trackChosenEmoji(titleKind,id):'';
   $('chatTitle').textContent = title(id) ? `${titleEmoji?`${titleEmoji} `:''}${nameBesideTrackEmoji(titleKind,id,title(id),titleEmoji)}` : 'No conversation';
-  renderChatMute();renderChatFavourite();
+  renderChatMute();renderChatFavourite();renderChatRegion();
   const messages=trackMessages(id),record=chatRecord(id);
   // The conversation's track colour and kind, for the track-coloured background and the timeline's bubble colours.
   const kind=contacts.has(id)?contacts.get(id).kind||'dm':'channel',color=trackColor(kind,id);
@@ -2584,9 +2660,10 @@ const VIEW_KEY='farscape.view.v1';
 function savedView(storage){try{return storage.getItem(VIEW_KEY)==='chat'?'chat':'timeline';}catch{return 'timeline';}}
 // A link can ask for a view (the e-ink page's Back to timeline opens /?view=timeline); otherwise the remembered one.
 function startView(search,storage){const asked=new URLSearchParams(search).get('view');return asked==='chat'||asked==='timeline'?asked:savedView(storage);}
-function view(next) {
+// keepBubble leaves the big bubble open over the other view (Ctrl+S, see switchViewKeepingBubble).
+function view(next,{keepBubble=false}={}) {
   if(mode in headerCollapsedIn)headerCollapsedIn[mode]=document.body.classList.contains('header-collapsed');
-  if(next!=='timeline') closeMessageZoom();
+  if(next!=='timeline' && !keepBubble) closeMessageZoom();
   if(next!=='chat'){chatShown=null;chatRendered={look:'',items:[]};}
   mode = next;
   // A refresh returns to the view last used; the first visit opens on the timeline.
@@ -2935,6 +3012,7 @@ fullscreenButton.onclick=async()=>{
       const request=document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen;
       if(typeof request!=='function'){toggleFocusMode();return;}
       await request.call(document.documentElement);
+      lockFullscreenEscape();
     }
     updateFullscreenButton();
   }catch(err){if(!activeFullscreenElement())toggleFocusMode();else {$('fullscreenNoticeText').textContent='Unable to exit fullscreen. Use your browser or device controls to exit.';$('fullscreenNotice').hidden=false;}}
@@ -2942,13 +3020,27 @@ fullscreenButton.onclick=async()=>{
 $('fullscreenNoticeClose').onclick=()=>{$('fullscreenNotice').hidden=true;};
 // Escape leaves fullscreen or focus mode, unless something on screen owns Escape (a dialog or an open bubble).
 // Browsers usually exit true fullscreen on Escape themselves; this also covers focus mode and browsers that don't.
+// Browsers leave fullscreen on Escape before the page sees it, which would also take an Escape meant for an open text
+// box out of fullscreen. Where the Keyboard Lock API is offered (Chromium on https or localhost), Escape is held for
+// the page while Farscape is fullscreen: an open box or bubble takes it, and otherwise exitFullscreenFromKeyboard
+// leaves fullscreen as the browser would have (holding Escape still leaves it too). Elsewhere the browser keeps Escape.
+let fullscreenEscapeLocked=false;
+function lockFullscreenEscape(){
+  const keyboard=globalThis.navigator?.keyboard;if(!keyboard || typeof keyboard.lock!=='function')return;
+  try{Promise.resolve(keyboard.lock(['Escape'])).then(()=>{fullscreenEscapeLocked=!!activeFullscreenElement();},()=>{});}catch{}
+}
+function unlockFullscreenEscape(){
+  if(activeFullscreenElement())return;
+  fullscreenEscapeLocked=false;try{globalThis.navigator?.keyboard?.unlock?.();}catch{}
+}
 function exitFullscreenFromKeyboard(){
   if(!focusModeRestore && !activeFullscreenElement()) return false;
   if(document.querySelector('dialog[open]') || !$('messageActionsBubble').hidden || !$('timelineComposeBubble').hidden) return false;
   fullscreenButton.click();return true;
 }
-document.addEventListener('fullscreenchange',updateFullscreenButton);
-document.addEventListener('webkitfullscreenchange',updateFullscreenButton);
+function fullscreenChanged(){unlockFullscreenEscape();updateFullscreenButton();}
+document.addEventListener('fullscreenchange',fullscreenChanged);
+document.addEventListener('webkitfullscreenchange',fullscreenChanged);
 updateFullscreenButton();
 const board = $('board');
 board.addEventListener('scroll',()=>{if(!liveTrack && !Number.isFinite(playheadTime)) updateTimeReadout();},{passive:true});
@@ -3039,6 +3131,8 @@ async function openChannelSettings(id,name,kind='channel'){
   $('channelSettingsClearHistory').hidden=!conversationMessageCount(kind,id);
   $('channelSettingsTitle').textContent=kind==='channel'?'Channel appearance and sound':kind==='room'?'Room appearance and sound':'Direct message appearance and sound';
   $('channelSettingsDialog').querySelectorAll('[data-channel-only]').forEach(el=>el.hidden=false);channelSoundRemovePending=false;
+  $('channelSettingsRegion').hidden=kind!=='channel'||!channelSlots.has(id);
+  if(kind==='channel'&&channelSlots.has(id))renderRegionControl($('channelSettingsRegionBox'),id);
   const nameEmoji=firstNameEmoji(name);
   $('channelSettingsEmoji').placeholder=nameEmoji?`Leave blank to use ${nameEmoji} from the name`:'Leave blank to show name';
   $('channelSettingsName').textContent=name;$('channelSettingsEmoji').value='';$('channelSettingsColor').value=trackColor(kind,id);$('channelSettingsColor').disabled=kind!=='channel'&&!identity;
@@ -3407,11 +3501,11 @@ function showMessageActionsBubble(message,clip){
 // The last action shows the message in the other view: from the timeline it opens its chat scrolled to it, and from
 // Chat it opens the timeline at the message, with its track shown and the message selected.
 messageActionOpen.onclick=()=>{const message=actionBubbleMessage;closeMessageActionsBubble();if(!message)return;if(mode==='chat')showMessageOnTimeline(message);else showMessageInChat(message);};
-function showMessageInChat(message){
+function showMessageInChat(message,options){
   const id=message[0];activeChannel=id;lastChatPending=false;
   window.repeaterAdmin?.close?.();
   if(live)rememberLastChat(localStorage,id,channelPreferenceIds.get(id)||contactPreferenceIds.get(id)||null);
-  view('chat');
+  view('chat',options);
   const item=chatMessageArticle(message),log=$('messages');if(!item)return;
   const box=log.getBoundingClientRect(),at=item.getBoundingClientRect();
   log.scrollTop+=at.top-box.top-Math.max(0,(log.clientHeight-at.height)/2);
@@ -3419,13 +3513,29 @@ function showMessageInChat(message){
   for(const old of log.querySelectorAll('article.located'))old.classList.remove('located');
   item.classList.add('located');setTimeout(()=>item.classList.remove('located'),2000);
 }
-function showMessageOnTimeline(message){
-  view('timeline');
+function showMessageOnTimeline(message,options){
+  view('timeline',options);
   if(playbackRunning)pausePlayback();
   showConversationTrack(message[0]);
   moveCueToMessage(message);playbackQueue=[];playbackIndex=-1;
   inspect([message],message);syncPlaybackControls();
   revealSelectedClip();
+}
+// The big bubble stays open while the view behind it changes: an enlarged message is shown in the other view (its
+// chat scrolled to it, or its track with it selected), and a new message's conversation is opened there.
+function switchViewKeepingBubble(){
+  if(!$('messageZoomDialog').open)return false;
+  const form=$('messageZoomReply'),next=mode==='chat'?'timeline':'chat';
+  const message=zoomMessage,id=message?message[0]:form.dataset.compose?Number(form.dataset.destination):null;
+  if(message){if(next==='chat')showMessageInChat(message,{keepBubble:true});else showMessageOnTimeline(message,{keepBubble:true});}
+  else if(Number.isInteger(id)&&title(id)){
+    activeChannel=id;
+    if(next==='chat'){lastChatPending=false;if(live)rememberLastChat(localStorage,id,channelPreferenceIds.get(id)||contactPreferenceIds.get(id)||null);view('chat',{keepBubble:true});}
+    else{view('timeline',{keepBubble:true});showConversationTrack(id);}
+  }else view(next,{keepBubble:true});
+  // Typing carries on where it was.
+  if(zoomReplying)$('messageZoomReplyInput').focus({preventScroll:true});
+  return true;
 }
 // On phones the lanes are wider than the screen and scroll sideways: bring the selected message into view, right of
 // the track names.
@@ -3633,6 +3743,8 @@ function openMessageZoomReply(){
   syncMessageZoomReplyHint();resizeMessageZoomReply();
   input.focus({preventScroll:true});input.setSelectionRange(input.value.length,input.value.length);
 }
+// The reply key while a message is enlarged (see handleReaderShortcut): false when there is nothing to answer.
+window.replyInMessageZoom=()=>{if(!$('messageZoomDialog').open||!zoomMessage||zoomReplying)return false;openMessageZoomReply();return true;};
 function closeMessageZoomReply(restore=true){
   const form=$('messageZoomReply'),{drafts,key}=zoomDraftStore(),composing=!!form.dataset.compose;
   if(zoomReplying && key!==undefined)drafts.set(key,$('messageZoomReplyInput').value);
@@ -3872,6 +3984,57 @@ function replyToMessage(message,rect){
 }
 // The timeline's reply shortcut (R by default): the reply composer opens by the selected message's bubble, or mid-board
 // when that bubble is scrolled out of view. False when no message is selected, so the key does nothing.
+// What a double-click on the selected timeline message offers, from the keyboard: its actions menu (focused, so Tab
+// moves through it and Escape closes it), the enlarged message, or the message in Chat.
+function selectedMessageAction(kind){
+  if(mode!=='timeline' || !selected)return false;
+  if(kind==='enlarge'){openMessageZoom(selected);return true;}
+  if(kind==='showInChat'){if(!title(selected[0]))return false;showMessageInChat(selected);return true;}
+  revealSelectedClip();
+  const clip=[...$('board').querySelectorAll('.clip')].find(b=>b.messages?.includes(selected));if(!clip)return false;
+  showMessageActionsBubble(selected,clip);
+  $('messageActionsBubble').querySelector('button')?.focus();
+  return true;
+}
+// Write to the selected track from the keyboard: the floating bubble beside its newest message in view (or at the
+// right of its lane), or the large bubble. Not for a group, which has no one conversation to write to.
+// H on the timeline: the selected group's or track's own hide button, so it hides it, or unhides it while hidden tracks
+// are shown.
+window.hideSelectedTrack=function(){
+  if(mode!=='timeline')return false;
+  const rows=[...$('board').querySelectorAll('.row')];let row=null;
+  if(selectedTrackGroup)row=rows.find(r=>r.dataset.trackGroupRow===String(selectedTrackGroup));
+  else if(Number.isInteger(activeChannel)&&title(activeChannel)){const key=trackKey(trackKind(activeChannel),activeChannel);row=rows.find(r=>r.dataset.trackKey===key);}
+  const hide=row?.querySelector('.track-header .track-hide');if(!hide)return false;
+  hide.click();return true;
+};
+function composeOnSelectedTrack(large){
+  if(mode!=='timeline' || selectedTrackGroup || !Number.isInteger(activeChannel) || !title(activeChannel))return false;
+  if(large){openMessageZoomCompose(activeChannel);return true;}
+  const key=trackKey(trackKind(activeChannel),activeChannel),board=$('board').getBoundingClientRect();
+  const row=[...$('board').querySelectorAll('.row[data-track-key]')].find(r=>r.dataset.trackKey===key);
+  const lane=row?.querySelector('.lane')?.getBoundingClientRect();
+  const shown=lane && lane.bottom>board.top && lane.top<board.bottom;
+  const clips=shown?[...row.querySelectorAll('.clip')].map(c=>c.getBoundingClientRect()).filter(r=>r.right>lane.left && r.left<lane.right):[];
+  const last=clips.sort((a,b)=>a.left-b.left).at(-1);
+  const point=last?{clientX:Math.min(last.right,lane.right-24),clientY:last.top}
+    :shown?{clientX:lane.right-320,clientY:lane.top}
+    :{clientX:board.left+board.width/2-150,clientY:board.top+board.height/3};
+  openTimelineComposer(activeChannel,point);
+  return true;
+}
+// Chat's keys for finding a chat and going back to the newest message.
+window.findChat=()=>{
+  if(mode!=='chat')return false;
+  const search=$('chatSidebarSearch');
+  if(search && search.getClientRects().length && !search.closest('dialog:not([open])')){search.focus();search.select();return true;}
+  $('chatPickerOpen').click();return true;
+};
+window.jumpToNewestChatMessage=()=>{
+  if(mode!=='chat')return false;
+  if(!$('chatJumpBottom').hidden){$('chatJumpBottom').click();return true;}
+  const log=$('messages');log.scrollTop=log.scrollHeight;return true;
+};
 function replyToSelectedMessage(){
   if(mode!=='timeline' || !selected)return false;
   const clip=[...$('board').querySelectorAll('.clip')].find(b=>b.messages?.includes(selected));
@@ -4393,7 +4556,10 @@ function keyboardTargetIsTextEntry(target) {
 }
 document.addEventListener('keydown',e=>{
   if($('messageZoomDialog').open) return;
+  // With Escape held for the page in fullscreen, an Escape no text box took still leaves fullscreen.
+  if(!e.repeat && keyboardTargetIsTextEntry(e.target) && fullscreenEscapeLocked && e.key==='Escape' && !e.defaultPrevented && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && exitFullscreenFromKeyboard()){e.preventDefault();return;}
   if(e.repeat || keyboardTargetIsTextEntry(e.target)) return;
+  if(window.handleViewShortcut && window.handleViewShortcut(e)) return;
   if(mode==='timeline' && window.handleTimelineShortcut && window.handleTimelineShortcut(e)) return;
   if(mode==='chat' && window.handleChatShortcut && window.handleChatShortcut(e)) return;
   if(e.key==='Escape' && !e.defaultPrevented && !$('messageActionsBubble').hidden){closeMessageActionsBubble();e.preventDefault();return;}
@@ -4402,6 +4568,69 @@ document.addEventListener('keydown',e=>{
 view(startView(location.search,localStorage));
 // Drop ?view= from the address once used, so a later refresh returns to whichever view is in use then.
 if(new URLSearchParams(location.search).has('view')){const params=new URLSearchParams(location.search);params.delete('view');const rest=params.toString();try{history.replaceState(null,'',location.pathname+(rest?`?${rest}`:'')+location.hash);}catch{}}
+
+// Timeline views: ten layouts, on keys 1 to 9 and 0 (and the toolbar's view box). A view keeps which tracks are hidden,
+// their order and heights, which groups are collapsed, the focused track or group and the time scale. The layout keys
+// always hold the view in use, so every change is saved as it is made; switching stores the view being left in
+// TIMELINE_VIEWS_STORAGE and loads the next one. A view used for the first time starts as a copy of the one left.
+const TIMELINE_VIEW_COUNT=10;
+function readTimelineViews(storage=localStorage){
+  let data=null;try{data=JSON.parse(storage.getItem(TIMELINE_VIEWS_STORAGE)||'null');}catch{}
+  const active=Number.isInteger(data?.active)&&data.active>=1&&data.active<=TIMELINE_VIEW_COUNT?data.active:1;
+  const views={};
+  if(data?.views && typeof data.views==='object' && !Array.isArray(data.views))
+    for(const [n,v] of Object.entries(data.views))if(/^(?:[1-9]|10)$/.test(n) && v && typeof v==='object' && !Array.isArray(v))views[n]=v;
+  return {active,views};
+}
+let timelineViews=readTimelineViews();
+function persistTimelineViews(){try{localStorage.setItem(TIMELINE_VIEWS_STORAGE,JSON.stringify(timelineViews));}catch{}}
+function snapshotTimelineView(){
+  return {hidden:[...hiddenTracks].sort(),order:[...trackOrder],lines:trackHeightLines,overrides:{...trackHeightOverrides},
+    collapsed:[...collapsedTrackGroups],groupHeights:Object.fromEntries(trackGroups.filter(g=>g.heightLines!==null).map(g=>[g.id,g.heightLines])),
+    groupMessages:showCollapsedGroupMessages,focus:focusedTrackKey,span};
+}
+const TIMELINE_VIEW_TRACK_KEY=/^(channel|dm|room):[0-9]+$/;
+function applyTimelineView(v){
+  const keys=list=>Array.isArray(list)?list.filter(k=>typeof k==='string' && TIMELINE_VIEW_TRACK_KEY.test(k)):[];
+  hiddenTracks=new Set(keys(v.hidden));trackOrder=[...new Set(keys(v.order))];
+  trackHeightLines=normalizeTrackHeight(Number.isInteger(v.lines)?v.lines:trackHeightLines);
+  trackHeightOverrides=v.overrides && typeof v.overrides==='object' && !Array.isArray(v.overrides)?Object.fromEntries(Object.entries(v.overrides).filter(([k,h])=>/^(channel|dm|room)(-stable)?:[A-Za-z0-9:_-]+$/.test(k)&&Number.isInteger(h)&&h>=1)):{};
+  const ids=new Set(trackGroups.map(g=>g.id)),heights=v.groupHeights && typeof v.groupHeights==='object'?v.groupHeights:{};
+  collapsedTrackGroups=new Set(Array.isArray(v.collapsed)?v.collapsed.filter(id=>ids.has(id)):[]);
+  for(const g of trackGroups)g.heightLines=trackGroupLines(heights[g.id]);
+  showCollapsedGroupMessages=!!v.groupMessages;
+  const focus=typeof v.focus==='string'?v.focus:null;
+  focusedTrackKey=focus && (focus.startsWith('group:')?ids.has(focus.slice(6)):TIMELINE_VIEW_TRACK_KEY.test(focus))?focus:null;
+  if(Number.isFinite(v.span))zoom(v.span);
+  try{localStorage.setItem(TRACK_HEIGHT_LINES_STORAGE,String(trackHeightLines));}catch{}
+  persistHiddenTracks();persistTrackOrder();persistTrackHeights();persistTrackGroups();setShowCollapsedGroupMessages(showCollapsedGroupMessages);
+}
+function syncTimelineViewSelect(){const select=$('timelineViewSelect');if(select)select.value=String(timelineViews.active);}
+let timelineViewNoticeTimer=0;
+function switchTimelineView(n){
+  if(!Number.isInteger(n) || n<1 || n>TIMELINE_VIEW_COUNT)return false;
+  timelineViews=readTimelineViews();
+  if(n!==timelineViews.active){
+    const leaving=snapshotTimelineView();
+    timelineViews.views[timelineViews.active]=leaving;
+    const next=timelineViews.views[n]||leaving;
+    timelineViews.active=n;timelineViews.views[n]=next;persistTimelineViews();
+    showAllOverride=false;selectedTrackGroup=null;
+    applyTimelineView(next);
+    $('exitTrackFocus').hidden=!focusedTrackKey;
+    updateTrackVisibilityControls();syncTrackHeightSlider();
+  }
+  syncTimelineViewSelect();
+  if(mode!=='timeline')view('timeline');else timeline();
+  refreshPlaybackQueue();
+  const notice=$('timelineNotice'),text=`Timeline view ${n}`;
+  notice.textContent=text;notice.hidden=false;clearTimeout(timelineViewNoticeTimer);
+  timelineViewNoticeTimer=setTimeout(()=>{if(notice.textContent===text)notice.hidden=true;},1500);
+  return true;
+}
+window.switchTimelineView=switchTimelineView;
+syncTimelineViewSelect();
+$('timelineViewSelect').onchange=()=>{switchTimelineView(Number($('timelineViewSelect').value));$('timelineViewSelect').blur();};
 
 async function action(op, fields={}) {
   const response = await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,...fields})});
@@ -4474,6 +4703,7 @@ async function refresh() {
     $('forget').hidden=!state.remembered;
     radioReady=state.connection==='Connected' && !!state.radio;
     if(state.limits) byteLimits={...byteLimits,...state.limits}; else if(Number.isFinite(state.limit)) byteLimits.channel=state.limit;
+    regionSupport=state.regions&&typeof state.regions==='object'?state.regions:{supported:false,everywhere:false,default:null};
     $('radioSettings').hidden=!radioReady;
     $('deviceSettings').hidden=!radioReady;
     for(const tab of $('radioTabs').querySelectorAll('[data-settings-tab]')) tab.disabled=!radioReady && hardwareSettingsPage(tab.dataset.settingsTab);
@@ -4495,8 +4725,8 @@ async function refresh() {
     if (next!==signature) {
       const prior=selected, priorZoom=zoomMessage;
       channels.length=0;
-      channelPreferenceIds.clear();channelSlots.clear();
-      state.channels.forEach(ch=>{if(Number.isInteger(ch.slot))channelSlots.set(ch.id,ch.slot);channels[ch.id]=ch.confirmed===false?`${ch.name} (cached; unverified)`:ch.name;if(ch.confirmed!==false && ch.preferenceId)channelPreferenceIds.set(ch.id,ch.preferenceId);});
+      channelPreferenceIds.clear();channelSlots.clear();channelRegions.clear();
+      state.channels.forEach(ch=>{if(Number.isInteger(ch.slot))channelSlots.set(ch.id,ch.slot);if(typeof ch.region==='string')channelRegions.set(ch.id,ch.region);channels[ch.id]=ch.confirmed===false?`${ch.name} (cached; unverified)`:ch.name;if(ch.confirmed!==false && ch.preferenceId)channelPreferenceIds.set(ch.id,ch.preferenceId);});
       resetDefaultTrackColors();contacts.clear();contactPreferenceIds.clear(); (state.contacts||[]).forEach(c=>{contacts.set(c.id,c);if(c.preferenceId)contactPreferenceIds.set(c.id,c.preferenceId);});
       data=[...state.channels,...contacts.values()].flatMap(ch=>ch.messages).sort((a,b)=>a[1]-b[1] || a[4]-b[4]);
       if (prior) selected=data.find(m=>m[0]===prior[0] && m[4]===prior[4]) || null;
@@ -4719,6 +4949,7 @@ function renderContacts(){
   const count=data.contacts.length,histories=data.histories||[];
   pruneSelection(contactSelection,data.contacts.map(c=>c.key));pruneSelection(heardSelection,data.heard.map(c=>c.key));pruneSelection(historySelection,histories.map(h=>h.history));
   $('contactsSummary').textContent=data.connected?`${count} contact${count===1?'':'s'} on the radio${data.max?` (room for ${data.max})`:''}.${data.max && count>=data.max?(data.manualAdd && data.autoadd && data.autoadd.config&1?' The list is full: new contacts replace the oldest non-favourites.':' The list is full: the radio cannot save new contacts until some are removed.'):''}`:'Connect a companion to manage its contacts.';
+  if(typeof data.keepChats==='boolean'&&!$('contactsKeepChats').disabled)$('contactsKeepChats').checked=data.keepChats;
   const rule=autoAddText(data);$('contactsAutoAdd').textContent=rule.text;$('contactsAutoAdd').hidden=!rule.text;$('contactsAutoAdd').classList.toggle('limited',rule.limited);
   $('contactsHeard').hidden=!data.heard.length;
   $('contactsHeardTitle').textContent=`Heard, not added (${data.heard.length})`;
@@ -4758,6 +4989,12 @@ async function contactAction(op,fields,pending){
   loadContacts();setTimeout(loadContacts,800);setTimeout(loadContacts,2500);
 }
 setInterval(()=>{if($('radio').open && $('radio').dataset.page==='contacts')loadContacts();},5000);
+$('contactsKeepChats').onchange=async()=>{
+  const box=$('contactsKeepChats'),on=box.checked;box.disabled=true;
+  try{await action('keep-chats',{on});contactsSignature='';loadContacts();}
+  catch(err){box.checked=!on;$('contactsStatus').textContent=err.message||String(err);}
+  finally{box.disabled=false;}
+};
 // Settings → Connection → Activity log: what Farscape and the radio did recently, read while it is open.
 let activityLogLoading=false;
 async function loadActivityLog(){
@@ -5541,7 +5778,7 @@ $('showTrackHeightButtons').checked=showTrackHeightButtons;
 // to its default) and reloads, so every value passes through the same validation as at start-up. Older track-layout
 // files still import, replacing only the layout. Resetting returns everything to its default the same way.
 const TRACK_LAYOUT_FORMAT='farscape-track-layout',PROFILE_FORMAT='farscape-profile';
-const TRACK_LAYOUT_KEYS=[TRACK_COLOR_STORAGE,HIDDEN_TRACKS_STORAGE,TRACK_ORDER_STORAGE,TRACK_HEIGHT_LINES_STORAGE,TRACK_HEIGHT_OVERRIDES_STORAGE,ADDED_TRACKS_STORAGE,
+const TRACK_LAYOUT_KEYS=[TIMELINE_VIEWS_STORAGE,TRACK_COLOR_STORAGE,HIDDEN_TRACKS_STORAGE,TRACK_ORDER_STORAGE,TRACK_HEIGHT_LINES_STORAGE,TRACK_HEIGHT_OVERRIDES_STORAGE,ADDED_TRACKS_STORAGE,
   TRACK_GROUPS_STORAGE,TRACK_GROUP_ASSIGNMENTS_STORAGE,COLLAPSED_TRACK_GROUPS_STORAGE,COLLAPSED_GROUP_MESSAGES_STORAGE,
   'compactTrackColumn','channelLabelMode','channelEmojiSize','showTrackHeightButtons','hideChannelNamesMobile'];
 const PROFILE_KEYS=[...TRACK_LAYOUT_KEYS,TRACK_HEIGHT_STORAGE,'themeStyle','colorScheme','themeChoice','vividTimeline','messageOutlines','messageEdgeHighlights','buttonOutlines',
