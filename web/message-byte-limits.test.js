@@ -64,9 +64,9 @@ test('parts are sent in order, and a failure reports what was not sent',async()=
 });
 test('composers split long messages instead of cutting what was typed',()=>{
   assert.doesNotMatch(js,/limitMessageInput/);
-  assert.match(js,/await sendMessageParts\(ch,text,sendProgress\(ch\)\)/);
-  assert.match(js,/await sendMessageParts\(Number\(destination\),text,sendProgress\(Number\(destination\)\)\)/);
-  assert.match(js,/await sendMessageParts\(destination,text,sendProgress\(destination\)\)/);
+  assert.match(js,/await sendMessageParts\(ch,text,sendProgress\(ch\),dots\)/);
+  assert.match(js,/await sendMessageParts\(Number\(destination\),text,sendProgress\(Number\(destination\)\),dots\)/);
+  assert.match(js,/await sendMessageParts\(destination,text,sendProgress\(destination\),dots\)/);
   assert.doesNotMatch(html,/byte-count/);
 });
 test('host limits from the state replace the defaults',()=>{

@@ -1026,6 +1026,15 @@ html[data-theme] #timelineComposeBubble button:hover{background:color-mix(in srg
 .repeater-chips{display:flex;flex-wrap:wrap;gap:4px}
 .repeater-chips button{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85em}
 @media(max-width:699px),(max-height:500px){#repeaterAdmin{padding-left:0}}
+/* Packet dots: one per message a long text goes out as, under the compose box; each fades as its part is sent. */
+#composer,#messageZoomReply{position:relative}
+.packet-dots{position:absolute;left:0;right:0;top:100%;display:flex;justify-content:center;flex-wrap:wrap;gap:5px;padding-top:5px;pointer-events:none;z-index:1}
+.packet-dots[hidden]{display:none}
+#composer>.packet-dots{right:auto;padding-top:0}
+#composer.has-packet-dots{padding-bottom:11px}
+.packet-dots i{display:block;width:7px;height:7px;border-radius:50%;background:var(--theme-ink,#eee);box-shadow:0 0 0 1px #0008;opacity:.85;transition:opacity .35s ease,transform .35s ease}
+.packet-dots i.sent{opacity:0;transform:scale(.2)}
+@media(prefers-reduced-motion:reduce){.packet-dots i{transition:none}}
 /* Vivid mode uses the selected colours directly, never the theme palette. */
 html[data-vivid-timeline="on"]:not([data-color-scheme="contrast-dark"]):not([data-color-scheme="contrast-light"])[data-theme] #board .row[data-track-key] .track-header{background:var(--track);color:var(--track-ink,#111);border-right:2px solid color-mix(in srgb,var(--track-ink,#111) 25%,transparent)}
 /* Grid lines off: a zero-width grid layer is not painted, so every theme keeps its other lane backgrounds. Blueprint and Paper's ruled lines are grid lines too. */

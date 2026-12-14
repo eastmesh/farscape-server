@@ -4,7 +4,7 @@ test('floating and reply composers use auto-growing textareas',()=>{assert.match
 test('reply and floating composers grow instead of scrolling',()=>{
  for(const sel of ['.timeline-compose-bubble textarea{']){const rule=html.slice(html.indexOf(sel),html.indexOf('}',html.indexOf(sel)));assert.match(rule,/overflow-y:hidden/);assert.doesNotMatch(rule,/max-height/);}
  const vm=require('node:vm'),code=js.slice(js.indexOf('function resizeMessageBubble('),js.indexOf('messageActionReply.onclick'));
- const ctx={window:{innerHeight:800},Math};vm.createContext(ctx);vm.runInContext(code,ctx);
+ const ctx={window:{innerHeight:800},Math,packetDotsSpace:()=>0};vm.createContext(ctx);vm.runInContext(code,ctx);
  const input={style:{},offsetHeight:34,clientHeight:32,scrollHeight:240};ctx.resizeMessageBubble(input);
  assert.equal(input.style.height,'242px');assert.equal(input.style.overflowY,'hidden');
  input.scrollHeight=2000;ctx.resizeMessageBubble(input);assert.equal(input.style.height,'784px');assert.equal(input.style.overflowY,'auto');

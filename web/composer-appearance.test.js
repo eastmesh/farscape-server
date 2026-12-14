@@ -7,7 +7,7 @@ test('floating composer derives its look from the destination timeline message b
  assert.match(html,/timeline-compose-bubble textarea\{[^}]*background:transparent/);
 });
 test('a growing composer remains visible near the bottom of the screen',()=>{
- const code=js.slice(js.indexOf('function keepTimelineComposerVisible('),js.indexOf('function openTimelineComposer('))+js.slice(js.indexOf('function messageSampleClip('),js.indexOf('function styleMessageActionsForTrack('));const ctx={Math,Number};vm.createContext(ctx);vm.runInContext(code,ctx);
+ const code=js.slice(js.indexOf('function keepTimelineComposerVisible('),js.indexOf('function openTimelineComposer('))+js.slice(js.indexOf('function messageSampleClip('),js.indexOf('function styleMessageActionsForTrack('));const ctx={Math,Number,packetDotsSpace:()=>0};vm.createContext(ctx);vm.runInContext(code,ctx);
  const bubble={style:{top:'700px'},offsetHeight:180};ctx.keepTimelineComposerVisible(bubble,800);assert.equal(bubble.style.top,'612px');
 });
 test('sample uses the intended track and copies its computed appearance',()=>{

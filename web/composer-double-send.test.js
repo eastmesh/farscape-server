@@ -5,7 +5,7 @@ const js=fs.readFileSync(__dirname+'/app.js','utf8');
 function harness(answer){
   const sent=[],els={};const el=id=>els[id]??={id,open:false,disabled:false,textContent:'',focus(){}};
   const ctx={live:true,drafts:{0:'hello mesh'},channel:()=>0,readerMessage:null,readerAutoMention:'',readerHasReplyText:()=>true,
-    splitMessage:t=>[t],messageByteLimit:()=>160,sendProgress:()=>()=>{},sendMessageParts:(destination,text)=>ctx.action('send',{destination,text}),syncComposer(){},refresh:async()=>{},$:el,
+    splitMessage:t=>[t],messageByteLimit:()=>160,sendProgress:()=>()=>{},packetDotsSending:()=>Object.assign(()=>{},{done(){}}),sendMessageParts:(destination,text)=>ctx.action('send',{destination,text}),syncComposer(){},refresh:async()=>{},$:el,
     action:(op,body)=>{sent.push(body.text);return answer();}};
   vm.createContext(ctx);
   vm.runInContext(js.slice(js.indexOf('let composerSending'),js.indexOf("$('playheadClock').onclick"))+';this.submit=$("composer").onsubmit;',ctx);

@@ -8,6 +8,7 @@ Each section is headed `## YYYY-MM-DD`, with ` · <version>` added on the day a 
 
 ## 2026-12-14
 
+- A message too long for one MeshCore message shows a dot under its text box for each message it will go out as. Once sent, each dot fades away as its part goes out.
 - The interface now matches Farscape on EastMesh main (eastmesh/farscape, up to 14 December), with the changes below.
 - **Timeline views:** keys **1** to **9** and **0** switch between ten timeline views, each with its own hidden tracks, track order and heights, collapsed groups, focused track or group and time scale. Changes are kept in the view as you make them, and a view you open for the first time starts as a copy of the one you were on. The **View** box on the toolbar switches too, and a view key in Chat opens the timeline on that view. Chat moves to **~** (the key left of 1).
 - Every button now has a keyboard shortcut, and all of them can be changed in Settings → Shortcuts, which groups the actions (Anywhere, Timeline, Selected message or track, Big bubble, Text boxes, Chat) and lists every shortcut under the same headings. New ones include **,** Settings, **D** light or dark; on the timeline **H** hide the selected track, **A** show hidden tracks, **N** / **Shift+N** write to the selected track, **B** enlarge the selected message, **M** its actions and **O** show it in Chat; in Chat **M** mute, **F** favourite, **G** channel region, **Shift+M** mark all read, **P** find a chat and **End** newest message.

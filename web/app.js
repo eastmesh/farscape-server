@@ -385,6 +385,53 @@ function messageLengthState(destination,text){
 function markMessageLength(box,destination,text){
   const state=messageLengthState(destination,text);
   if(state)box.dataset.length=state;else delete box.dataset.length;
+  showPacketDots(box,destination,text);
+}
+// Packet dots: below a compose box, one dot for each message a long text will go out as (none while it fits in one).
+// Once sent, the dots stay while the parts go out, and each fades away as its part has been sent.
+function packetDotsHost(box){return box.tagName==='TEXTAREA'?box.parentElement:box;}
+function packetDotsRow(box,create){
+  const host=packetDotsHost(box);
+  let row=[...host.children].find(child=>child.classList.contains('packet-dots'));
+  if(!row && create){row=document.createElement('div');row.className='packet-dots';row.setAttribute('aria-hidden','true');host.append(row);}
+  return row;
+}
+// Under a box that is the text area itself (the bottom composer), its form makes room below it while the dots show, and
+// the row is placed under the text area once it has grown or shrunk to fit the text.
+function placePacketDots(box,row){
+  if(box.tagName!=='TEXTAREA')return;
+  requestAnimationFrame(()=>{row.style.left=`${box.offsetLeft}px`;row.style.width=`${box.offsetWidth}px`;row.style.top=`${box.offsetTop+box.offsetHeight+2}px`;});
+}
+function renderPacketDots(box,count){
+  const row=packetDotsRow(box,count>1);if(!row)return null;
+  row.hidden=count<2;
+  if(box.tagName==='TEXTAREA')packetDotsHost(box).classList.toggle('has-packet-dots',count>1);
+  if(row.children.length!==count || row.querySelector('.sent'))row.replaceChildren(...Array.from({length:count},()=>document.createElement('i')));
+  if(count>1)placePacketDots(box,row);
+  row.title=count>1?`Sends as ${count} messages`:'';
+  return row;
+}
+// The room the dots take under a box, so a bubble kept on screen keeps its dots there too.
+function packetDotsSpace(box){const row=packetDotsRow(box,false);return row && !row.hidden?16:0;}
+function showPacketDots(box,destination,text){
+  if(box.dataset.packetsSending)return;
+  const limit=messageByteLimit(destination);
+  renderPacketDots(box,limit>0?splitMessage(text,limit).length:0);
+}
+// Shows the dots of a send that is starting from `box` and returns the onSent callback for sendMessageParts, which
+// fades each part's dot as it goes. Its `done()` puts the dots back to what the box holds by then (`current()`).
+let packetSendCount=0;
+function packetDotsSending(box,destination,text,current){
+  const total=splitMessage(text,messageByteLimit(destination)).length;
+  const sent=part=>{if(box.dataset.packetsSending===token)row?.children[part-1]?.classList.add('sent');};
+  const token=String(++packetSendCount),row=total>1?renderPacketDots(box,total):null;
+  if(row)box.dataset.packetsSending=token;
+  // The last dot fades out before the row shows the box's own count again.
+  sent.done=()=>setTimeout(()=>{
+    if(box.dataset.packetsSending!==token)return;
+    delete box.dataset.packetsSending;const now=current();showPacketDots(box,now.destination,now.text);
+  },row?400:0);
+  return sent;
 }
 // A message longer than the destination's byte limit is sent as several messages, in order. Each part breaks after
 // the last space or line break that fits (a word too long for one part is cut between characters), and is trimmed.
@@ -409,12 +456,14 @@ function splitMessage(text,limit){
 // A long message goes out as several, five seconds apart, so the mesh carries each before the next.
 const SPLIT_PART_GAP_MS=5000;
 const splitPartGap=()=>new Promise(resolve=>setTimeout(resolve,SPLIT_PART_GAP_MS));
-// `onPart(part,total)` is told before each part goes out, and with part>total once all have.
-async function sendMessageParts(destination,text,onPart) {
+// `onPart(part,total)` is told before each part goes out, and with part>total once all have. `onSent(part,total)` is
+// told as each part has gone out.
+async function sendMessageParts(destination,text,onPart,onSent) {
   const parts=splitMessage(text,messageByteLimit(destination));
   for(let i=0;i<parts.length;i++){
     try{if(i)await splitPartGap();if(onPart)onPart(i+1,parts.length);await action('send',{destination,text:parts[i]});}
     catch(err){if(i)err.unsent=parts.slice(i).join(' ');if(onPart)onPart(parts.length+1,parts.length);throw err;}
+    if(onSent)onSent(i+1,parts.length);
   }
   if(onPart)onPart(parts.length+1,parts.length);
   return parts.length;
@@ -2923,6 +2972,7 @@ for(const id of ['draft','messageZoomReplyInput','timelineComposeInput']){
 window.addEventListener('resize',()=>{if(mentionState)placeMentions(mentionState.input);});
 window.visualViewport?.addEventListener('resize',()=>{if(mentionState)placeMentions(mentionState.input);});
 window.addEventListener('resize',()=>fitDraft());
+window.addEventListener('resize',()=>{const row=packetDotsRow($('draft'),false);if(row && !row.hidden)placePacketDots($('draft'),row);});
 function syncByteNotice() {
   if(!live) return;
   $('demoNotice').textContent=radioReady ? '' : 'Connect a companion to send and receive.';
@@ -2941,10 +2991,11 @@ $('composer').onsubmit = async e => {
     if (composerSending) return;
     composerSending = true;
     // A long message takes seconds to go out in parts, so the box empties at once; anything unsent comes back.
+    const dots=packetDotsSending(draft,ch,text,()=>({destination:channel(),text:draft.value}));
     if (drafts[ch]?.trim() === text) { drafts[ch]=''; syncComposer(); }
-    try { await sendMessageParts(ch,text,sendProgress(ch)); await refresh(); }
+    try { await sendMessageParts(ch,text,sendProgress(ch),dots); await refresh(); }
     catch (err) { if (!drafts[ch]?.trim()) { drafts[ch]=err.unsent || draftText; syncComposer(); } $('demoNotice').textContent = err.message; }
-    finally { composerSending = false; }
+    finally { composerSending = false; dots.done(); }
     return;
   }
   const atLatest = start + span >= latest - 1 && start <= latest;
@@ -3763,7 +3814,7 @@ function resizeMessageZoomReply(){
   // the text gets smaller to fit, down to a readable minimum; only past that does the bubble scroll.
   input.style.removeProperty('font-size');input.style.height='auto';
   const chrome=Math.max(0,form.offsetHeight-input.offsetHeight),screen=window.visualViewport?.height||window.innerHeight;
-  const limit=Math.max(60,screen-24-chrome),base=Number.parseFloat(getComputedStyle(input).fontSize)||26;
+  const limit=Math.max(60,screen-24-chrome-packetDotsSpace(form)),base=Number.parseFloat(getComputedStyle(input).fontSize)||26;
   if(input.scrollHeight>limit){
     const fits=size=>{input.style.fontSize=`${size}px`;return input.scrollHeight<=limit;};
     let low=Math.min(MIN_ZOOM_TEXT_PX,base),high=base;
@@ -3782,8 +3833,9 @@ async function sendMessageZoomReply(){
   // Byte limits come from the radio, which splits long replies; demo mode has none (the bottom composer behaves the same).
   if(live && !splitMessage(text,messageByteLimit(destination)).length)return;
   zoomReplySending=true;syncMessageZoomReplyHint();
+  const dots=live?packetDotsSending(form,destination,text,()=>({destination:Number(form.dataset.destination),text:input.value})):null;
   try{
-    if(live)await sendMessageParts(destination,text,sendProgress(destination));
+    if(live)await sendMessageParts(destination,text,sendProgress(destination),dots);
     else{const atLatest=start+span>=latest-1 && start<=latest;data.push([destination,latest++,'You',text]);if(atLatest)start=latest+span*.18-span;timeline();}
     if(drafts.get(key)===original)drafts.delete(key);
     if(same()){input.value='';drafts.delete(key);closeMessageZoomReply();}
@@ -3793,7 +3845,7 @@ async function sendMessageZoomReply(){
     if(err.unsent && same() && input.value===original){input.value=err.unsent;resizeMessageZoomReply();}
     if(same()){input.setCustomValidity(err.message||'Unable to send');input.reportValidity();}
     else{const notice=$('timelineNotice');notice.textContent=err.message||'Unable to send';notice.hidden=false;}
-  }finally{zoomReplySending=false;syncMessageZoomReplyHint();}
+  }finally{zoomReplySending=false;syncMessageZoomReplyHint();dots?.done();}
 }
 $('messageZoomReply').addEventListener('submit',e=>{e.preventDefault();sendMessageZoomReply();});
 // The view fills the visible viewport, so an on-screen keyboard pushes the reply bubble up instead of covering it.
@@ -3967,7 +4019,7 @@ function keepActionsBubbleOnScreen(bubble){
 function markTimelineComposerLength(){const box=$('timelineComposeBubble');markMessageLength(box,Number(box.dataset.destination),$('timelineComposeInput').value);}
 function resizeMessageBubble(input){
   input.style.height='auto';
-  const borders=input.offsetHeight-input.clientHeight,limit=Math.max(32,(window.innerHeight||0)-16),height=input.scrollHeight+borders;
+  const borders=input.offsetHeight-input.clientHeight,limit=Math.max(32,(window.innerHeight||0)-16-packetDotsSpace(input.parentElement)),height=input.scrollHeight+borders;
   input.style.height=`${Math.min(height,limit)}px`;input.style.overflowY=height>limit?'auto':'hidden';
 }
 // Reply uses the normal floating composer, placed where the actions bubble was, with the reply mention filled in.
@@ -4058,7 +4110,7 @@ function styleAsOutgoingMessage(destination,bubble,properties) {
 const outgoingLook=['background','color','border-top','border-right','border-bottom','border-left','border-radius','box-shadow','font-family','font-size','font-weight','line-height'];
 function keepTimelineComposerVisible(bubble,viewportHeight) {
   const top=Number.parseFloat(bubble.style.top)||8;
-  bubble.style.top=`${Math.max(8,Math.min(top,viewportHeight-bubble.offsetHeight-8))}px`;
+  bubble.style.top=`${Math.max(8,Math.min(top,viewportHeight-bubble.offsetHeight-8-packetDotsSpace(bubble)))}px`;
 }
 const timelineComposerDrafts=new Map();
 function saveTimelineComposerDraft(){
@@ -4073,9 +4125,10 @@ async function sendTimelineComposer(){
   if(!splitMessage(text,messageByteLimit(Number(destination))).length)return;
   saveTimelineComposerDraft();
   input.dataset.sending='1';
-  try{await sendMessageParts(Number(destination),text,sendProgress(Number(destination)));const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.delete(key);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){bubble.hidden=true;input.value='';}await refresh();}
+  const dots=packetDotsSending(bubble,Number(destination),text,()=>({destination:Number(bubble.dataset.destination),text:input.value}));
+  try{await sendMessageParts(Number(destination),text,sendProgress(Number(destination)),dots);const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.delete(key);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){bubble.hidden=true;input.value='';}await refresh();}
   catch(err){const error=err.message||'Unable to send';if(err.unsent){const drafts=replyKey!==undefined?timelineReplyDrafts:timelineComposerDrafts,key=replyKey!==undefined?replyKey:destination;if(drafts.get(key)===original)drafts.set(key,err.unsent);if(bubble.dataset.destination===destination && bubble.dataset.replyKey===replyKey && input.value===original){input.value=err.unsent;resizeMessageBubble(input);}}if(!bubble.hidden && bubble.dataset.destination===destination){input.setCustomValidity(error);input.reportValidity();}else{const notice=$('timelineNotice');notice.textContent=error;notice.hidden=false;}}
-  finally{delete input.dataset.sending;}
+  finally{delete input.dataset.sending;dots.done();}
 }
 function openTimelineComposer(channelId=activeChannel,point=null,reply=null) {
   // Settings → Messages → Write and reply in the large bubble only: the small floating bubble is never used.

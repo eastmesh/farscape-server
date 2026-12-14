@@ -127,6 +127,26 @@ for (const mode of [{ name: 'mouse' }, { name: 'touch', touch: true }]) {
       await page.waitForFunction(() => (window.__radio.opts.channelPosts || []).includes('Hello from the hosted page'));
       await page.waitForSelector('text=Hello from the hosted page');
 
+      // A message too long for one MeshCore message shows a dot under the text box for each part it goes out as, and
+      // each dot fades once its part has gone out.
+      if (mode.touch) await page.tap('#chatTab'); else await page.click('#chatTab');
+      await page.waitForFunction(() => !document.querySelector('#draft').disabled && document.querySelector('#destination').textContent.includes('Public'));
+      const long = Array.from({ length: 40 }, (_, i) => `part${i}`).join(' ');
+      if (mode.touch) await page.tap('#draft'); else await page.click('#draft');
+      await page.fill('#draft', long);
+      const dots = () => page.evaluate(() => { const row = document.querySelector('#composer > .packet-dots');
+        return row && !row.hidden ? [...row.children].map(d => d.classList.contains('sent') ? 'o' : '*').join('') : ''; });
+      assert.equal(await dots(), '**', 'two parts, two dots');
+      const below = await page.evaluate(() => document.querySelector('#composer > .packet-dots').getBoundingClientRect().top
+        >= document.querySelector('#draft').getBoundingClientRect().bottom);
+      assert.ok(below, 'the dots sit below the text box');
+      await page.press('#draft', 'Enter');
+      await page.waitForFunction(() => (window.__radio.opts.channelPosts || []).some(p => p.startsWith('part0 ')));
+      await page.waitForFunction(() => document.querySelector('#composer > .packet-dots i.sent'));
+      assert.equal(await dots(), 'o*', 'the first part is out, the second waits');
+      await page.waitForFunction(() => (window.__radio.opts.channelPosts || []).some(p => p.endsWith(' part39')), null, { timeout: 15000 });
+      await page.waitForFunction(() => document.querySelector('#composer > .packet-dots').hidden, null, { timeout: 5000 });
+
       // Saved to IndexedDB: after a reload the history is back, and the USB radio this site was
       // given reopens with no click.
       await page.evaluate(() => window.FarscapeHosted.save());

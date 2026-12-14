@@ -130,7 +130,7 @@ test('reply mode turns the big bubble into a big reply bubble',()=>{
  assert.match(app,/dialog\.style\.height=`\$\{viewport\.height\}px`;/,'the view follows the visible viewport above an on-screen keyboard');
  const send=app.slice(app.indexOf('async function sendMessageZoomReply('),app.indexOf("$('messageZoomReply').addEventListener('submit'"));
  assert.match(send,/readerHasReplyText\(original,input\.dataset\.replyPrefix\|\|''\)/,'a bare @mention is not sent');
- assert.match(send,/if\(live\)await sendMessageParts\(destination,text,sendProgress\(destination\)\);/,'long replies are split');
+ assert.match(send,/if\(live\)await sendMessageParts\(destination,text,sendProgress\(destination\),dots\);/,'long replies are split');
  assert.match(send,/closeMessageZoomReply\(\);/,'after sending, the bubble returns to the message');
  assert.match(app,/window\.handleComposerShortcut\(e,'reply',sendMessageZoomReply,/);
  const dismiss=load('dismissMessageZoom',{});assert.ok(dismiss);
